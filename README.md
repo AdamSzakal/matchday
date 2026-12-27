@@ -46,3 +46,7 @@ This builds the app, installs it in Applications and opens it. Run it again afte
 - "TBC" means the league has set the date but not the kick-off time.
 - To add a league, add a line to `LeagueGroup.all` in `Sources/Models.swift`.
 - To uninstall, turn off "Open at login", quit the app and delete it from Applications.
+
+## License
+
+[MIT](LICENSE). Team names and crests belong to their clubs and leagues.
