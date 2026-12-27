@@ -1,0 +1,31 @@
+# Matchday
+
+A macOS menu bar app with fixtures, results and live scores for the football, ice hockey and rugby teams you follow.
+
+## Install
+
+Needs macOS 12 or later, on Apple silicon or Intel. You don't need Xcode, only Apple's free Command Line Tools. The script offers to install them if they are missing.
+
+1. Unzip and open Terminal.
+2. Type `bash ` with a space after it, drag `build.sh` into the window and press Return.
+3. Matchday opens on the Teams page, already following Liverpool and Helsingborgs IF. Pick a sport and a league to add other teams, or remove these.
+
+To use it on another Mac without building there, copy `build/Matchday-app.zip` to it, unzip and move the app to Applications. The first time, right-click it and choose Open.
+
+Run the same script again after changing the code. Your teams and settings are kept.
+
+## What it does
+
+- **Menu bar:** shows the live score and match clock in place of the icon. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
+- **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team only. Click a match to open its page on ESPN, superettan.se or shl.se. Svenska Cupen matches have no page.
+- **Notifications:** kick-off, goals (tries in rugby) and full time. Each can be turned off in Settings.
+- **Several live games at once:** the team at the top of your list is shown first, followed by "+1" for the others.
+
+## Good to know
+
+- Data comes from ESPN's public feed, which includes the NHL and rugby. What ESPN lacks comes from the feeds behind superettan.se (Superettan and Svenska Cupen) and shl.se (SHL). They need no account or key, but they are undocumented, so they could change or stop without notice.
+- Friendlies and Allsvenskan matches come from ESPN also for Superettan clubs. `codesByESPNID` in `Sources/Superettan.swift` links a club in the two feeds; a club missing there only gets its Superettan and cup matches.
+- Rugby shows the half instead of the minute, as ESPN's match clock doesn't run. The Super League (England) isn't in the feed.
+- "TBC" means the league has set the date but not the kick-off time.
+- To add a league, add a line to `LeagueGroup.all` in `Sources/Models.swift`.
+- To uninstall, turn off "Open at login", quit the app and delete it from Applications.

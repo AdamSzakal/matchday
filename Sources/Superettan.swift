@@ -1,0 +1,290 @@
+import Foundation
+
+/// Client for the feed behind superettan.se, which covers what ESPN lacks:
+/// Superettan and Svenska Cupen. Like ESPN's, it is public but undocumented.
+enum Superettan {
+    static let leagueSlug = "superettan"
+
+    /// Allsvenskan is left out because ESPN has it, and those matches would show twice.
+    private static let coveredSlugs: Set<String> = [leagueSlug, "svenskacupen"]
+
+    /// The feed's team codes by ESPN team ID. ESPN has these clubs' friendlies and
+    /// Allsvenskan seasons, so sharing its ID keeps each club a single team.
+    private static let codesByESPNID: [String: String] = [
+        "535": "HIF", "3627": "IKB", "22474": "LAN", "132814": "NFC", "8544": "NOR",
+        "3630": "FFF", "5043": "OFK", "2936": "OIF", "7944": "OSK", "133376": "SANDIF",
+        "3010": "SUN", "6545": "VAR", "21382": "VARN", "8138": "TFF", "20856": "DEIF",
+        "3017": "HBK"
+    ]
+    private static let espnIDsByCode = Dictionary(
+        uniqueKeysWithValues: codesByESPNID.map { ($0.value, $0.key) }
+    )
+    /// Marks the ID of a club that ESPN doesn't know.
+    private static let idPrefix = "sef:"
+
+    static func covers(leagueSlug: String) -> Bool { coveredSlugs.contains(leagueSlug) }
+
+    /// The feed's code for a team, or nil if the team isn't in the feed.
+    static func code(forTeamID id: String) -> String? {
+        id.hasPrefix(idPrefix) ? String(id.dropFirst(idPrefix.count)) : codesByESPNID[id]
+    }
+
+    static func isKnownToESPN(teamID: String) -> Bool { !teamID.hasPrefix(idPrefix) }
+
+    // MARK: Requests
+
+    static func teams() async throws -> [Team] {
+        let year = currentYear
+        // A new season's teams are published a while into the winter.
+        let data = try await get("""
+            query($current: Int!, $previous: Int!) {
+              current: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $current) { \(teamFields) }
+              previous: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { \(teamFields) }
+            }
+            """, ["current": year, "previous": year - 1], as: [String: TeamListDTO?].self)
+        let lists = ["current", "previous"].map { (data[$0] ?? nil)?.all ?? [] }
+        return (lists.first { !$0.isEmpty } ?? [])
+            .map { $0.team }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Superettan and Svenska Cupen matches for one team.
+    static func schedule(code: String) async throws -> [Match] {
+        let year = currentYear
+        // The cup starts in August and counts as next year's season.
+        let data = try await get("""
+            query($code: String!, $previous: Int!, $current: Int!, $next: Int!) {
+              previous: matchesForTeam(abbrv: $code, configSeasonStartYear: $previous) { matches { \(matchFields) configSeasonStartYear } }
+              current: matchesForTeam(abbrv: $code, configSeasonStartYear: $current) { matches { \(matchFields) configSeasonStartYear } }
+              next: matchesForTeam(abbrv: $code, configSeasonStartYear: $next) { matches { \(matchFields) configSeasonStartYear } }
+              a: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $current) { \(teamFields) }
+              b: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { \(teamFields) }
+              c: teamsForLeague(configLeagueName: "allsvenskan", configSeasonStartYear: $current) { \(teamFields) }
+              d: teamsForLeague(configLeagueName: "allsvenskan", configSeasonStartYear: $previous) { \(teamFields) }
+            }
+            """, ["code": code, "previous": year - 1, "current": year, "next": year + 1], as: ScheduleDTO.self)
+
+        var logos: [String: URL] = [:]
+        for team in [data.a, data.b, data.c, data.d].flatMap({ $0?.all ?? [] }) {
+            if let code = team.abbrv, logos[code] == nil { logos[code] = team.logo }
+        }
+        return [data.previous, data.current, data.next]
+            .flatMap { $0?.matches ?? [] }
+            .compactMap { $0.value?.match(logos: logos) }
+            .filter { covers(leagueSlug: $0.leagueSlug) }
+    }
+
+    /// Current score, minute and goals for one match.
+    static func refresh(_ match: Match) async throws -> Match? {
+        guard let id = Int(match.id.dropFirst(idPrefix.count)), let season = match.season else { return nil }
+        let data = try await get("""
+            query($id: Int!, $league: String!, $season: Int!) {
+              match(id: $id, configLeagueName: $league, configSeasonStartYear: $season) {
+                match {
+                  \(matchFields)
+                  homeTeamLogo visitingTeamLogo matchMinuteWithStoppageTime
+                  matchEvents { type goalType gameTime minuteWithStoppageTime playerName byHomeTeam }
+                }
+              }
+            }
+            """, ["id": id, "league": match.leagueSlug, "season": season], as: MatchDTO.Response.self)
+        guard let found = data.match?.match else { throw URLError(.cannotParseResponse) }
+        var fresh = found.match(logos: [:])
+        // Only the schedule queries return the season.
+        fresh?.season = season
+        return fresh
+    }
+
+    private static let teamFields = "teams { abbrv displayName logoImageUrl }"
+    private static let matchFields = """
+        id startDate status period leagueName configLeagueName \
+        homeTeamName homeTeamAbbrv homeTeamScore visitingTeamName visitingTeamAbbrv visitingTeamScore
+        """
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config)
+    }()
+
+    private struct Reply<Value: Decodable>: Decodable { let data: Value }
+
+    private static func get<T: Decodable>(
+        _ query: String,
+        _ variables: [String: Any],
+        as type: T.Type
+    ) async throws -> T {
+        guard let url = URL(string: "https://gql.sportomedia.se/graphql") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(Reply<T>.self, from: data).data
+    }
+
+    // MARK: Dates
+
+    private static let swedishCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Stockholm") ?? .current
+        return calendar
+    }()
+
+    private static var currentYear: Int { swedishCalendar.component(.year, from: Date()) }
+
+    private static func date(from text: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return format.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+
+    // MARK: Feed format
+
+    private struct TeamListDTO: Decodable {
+        let teams: [Lossy<TeamDTO>]?
+        var all: [TeamDTO] { (teams ?? []).compactMap { $0.value } }
+    }
+
+    private struct TeamDTO: Decodable {
+        let abbrv: String?
+        let displayName: String?
+        let logoImageUrl: String?
+
+        var logo: URL? { logoImageUrl.flatMap { URL(string: $0) } }
+        var team: Team { Superettan.team(name: displayName ?? "TBD", code: abbrv ?? "", logo: logo) }
+    }
+
+    private struct MatchListDTO: Decodable { let matches: [Lossy<MatchDTO>]? }
+
+    private struct ScheduleDTO: Decodable {
+        let previous, current, next: MatchListDTO?
+        let a, b, c, d: TeamListDTO?
+    }
+
+    private struct EventDTO: Decodable {
+        let type: String?
+        let goalType: String?
+        let gameTime: Int?
+        let minuteWithStoppageTime: String?
+        let playerName: String?
+        /// The side the goal counts for, also for own goals.
+        let byHomeTeam: Bool?
+    }
+
+    private struct MatchDTO: Decodable {
+        struct Response: Decodable {
+            struct Details: Decodable { let match: MatchDTO? }
+            let match: Details?
+        }
+
+        let id: Int
+        let startDate: String
+        let status: String
+        let period: String?
+        let leagueName: String?
+        let configLeagueName: String
+        let configSeasonStartYear: Int?
+        let homeTeamName: String
+        let homeTeamAbbrv: String
+        let homeTeamScore: Int
+        let homeTeamLogo: String?
+        let visitingTeamName: String
+        let visitingTeamAbbrv: String
+        let visitingTeamScore: Int
+        let visitingTeamLogo: String?
+        let matchMinuteWithStoppageTime: String?
+        let matchEvents: [Lossy<EventDTO>]?
+
+        func match(logos: [String: URL]) -> Match? {
+            guard let kickoff = Superettan.date(from: startDate) else { return nil }
+            let phase = self.phase
+            let showScore = phase == .live || phase == .finished
+            let home = Superettan.team(
+                name: homeTeamName, code: homeTeamAbbrv,
+                logo: homeTeamLogo.flatMap { URL(string: $0) } ?? logos[homeTeamAbbrv]
+            )
+            let away = Superettan.team(
+                name: visitingTeamName, code: visitingTeamAbbrv,
+                logo: visitingTeamLogo.flatMap { URL(string: $0) } ?? logos[visitingTeamAbbrv]
+            )
+            let clock = Superettan.swedishCalendar.dateComponents([.hour, .minute], from: kickoff)
+            return Match(
+                id: "\(Superettan.idPrefix)\(id)",
+                kickoff: kickoff,
+                // No match starts at midnight; it means only the date is set.
+                timeConfirmed: !(clock.hour == 0 && clock.minute == 0),
+                leagueSlug: configLeagueName,
+                leagueName: leagueName ?? "",
+                season: configSeasonStartYear,
+                home: Side(team: home, score: showScore ? homeTeamScore : nil, shootout: nil),
+                away: Side(team: away, score: showScore ? visitingTeamScore : nil, shootout: nil),
+                phase: phase,
+                statusText: statusText,
+                goals: goals(homeID: home.id, awayID: away.id),
+                link: page
+            )
+        }
+
+        private var phase: MatchPhase {
+            switch status {
+            case "ONGOING", "INTERRUPTED": return .live
+            case "FINISHED": return .finished
+            case "POSTPONED", "CANCELED": return .off
+            default: return .upcoming
+            }
+        }
+
+        private var statusText: String {
+            switch status {
+            case "POSTPONED": return "Postponed"
+            case "CANCELED": return "Canceled"
+            case "INTERRUPTED": return "Paused"
+            case "FINISHED": return "FT"
+            case "ONGOING":
+                if period == "PERIOD_PENALTIES" { return "Pens" }
+                guard let minute = matchMinuteWithStoppageTime, !minute.isEmpty else { return "Live" }
+                return minute.last?.isNumber == true ? minute + "'" : minute
+            default: return ""
+            }
+        }
+
+        private func goals(homeID: String, awayID: String) -> [Goal] {
+            (matchEvents ?? [])
+                .compactMap { $0.value }
+                .filter { $0.type == "GOAL" }
+                .sorted { ($0.gameTime ?? 0) < ($1.gameTime ?? 0) }
+                .map { event in
+                    let notes = ["own goal": "og", "penalty": "pen"]
+                    return Goal(
+                        teamID: event.byHomeTeam == true ? homeID : awayID,
+                        minute: event.minuteWithStoppageTime ?? "",
+                        scorer: event.playerName ?? "Goal",
+                        note: event.goalType.flatMap { notes[$0] }
+                    )
+                }
+        }
+
+        /// The site has no pages for cup matches. The last part of the address can be anything.
+        private var page: URL? {
+            guard configLeagueName == Superettan.leagueSlug, let season = configSeasonStartYear else { return nil }
+            return URL(string: "https://superettan.se/matcher/\(season)/\(id)/match")
+        }
+    }
+
+    private static func team(name: String, code: String, logo: URL?) -> Team {
+        // Lower-league cup opponents have no code.
+        let abbreviation = code.isEmpty ? String(name.prefix(3)).uppercased() : code
+        return Team(
+            id: espnIDsByCode[code] ?? idPrefix + (code.isEmpty ? name : code),
+            name: name,
+            shortName: name,
+            abbreviation: abbreviation,
+            logo: logo
+        )
+    }
+}
