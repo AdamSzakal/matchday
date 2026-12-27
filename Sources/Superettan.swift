@@ -4,9 +4,11 @@ import Foundation
 /// Superettan and Svenska Cupen. Like ESPN's, it is public but undocumented.
 enum Superettan {
     static let leagueSlug = "superettan"
+    static let cupSlug = "svenskacupen"
+    static let womensCupSlug = "svenskacupendam"
 
     /// Allsvenskan is left out because ESPN has it, and those matches would show twice.
-    private static let coveredSlugs: Set<String> = [leagueSlug, "svenskacupen"]
+    private static let coveredSlugs: Set<String> = [leagueSlug, cupSlug, womensCupSlug]
 
     /// The feed's team codes by ESPN team ID. ESPN has these clubs' friendlies and
     /// Allsvenskan seasons, so sharing its ID keeps each club a single team.
@@ -14,13 +16,17 @@ enum Superettan {
         "535": "HIF", "3627": "IKB", "22474": "LAN", "132814": "NFC", "8544": "NOR",
         "3630": "FFF", "5043": "OFK", "2936": "OIF", "7944": "OSK", "133376": "SANDIF",
         "3010": "SUN", "6545": "VAR", "21382": "VARN", "8138": "TFF", "20856": "DEIF",
-        "3017": "HBK"
+        "3017": "HBK", "994": "AIK", "7834": "BKH", "2339": "DIF", "8222": "GAIS",
+        "2495": "HAM", "8221": "IFBP", "529": "IFE", "2556": "GBG", "8547": "IKS",
+        "2720": "MFF", "20301": "MAIF", "3052": "KFF", "22163": "VSK", "131552": "OIS"
     ]
     private static let espnIDsByCode = Dictionary(
         uniqueKeysWithValues: codesByESPNID.map { ($0.value, $0.key) }
     )
     /// Marks the ID of a club that ESPN doesn't know.
     private static let idPrefix = "sef:"
+    /// Starts the code of a women's team. The rest is often the code of the club's men's team, as in DAMAIK.
+    private static let womensPrefix = "DAM"
 
     static func covers(leagueSlug: String) -> Bool { coveredSlugs.contains(leagueSlug) }
 
@@ -46,6 +52,18 @@ enum Superettan {
         return (lists.first { !$0.isEmpty } ?? [])
             .map { $0.team }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The feed has no list of a cup's teams, so these are the ones in its matches. Those without a code are left
+    /// out, as their matches can't be looked up.
+    static func cupTeams(_ slug: String) async throws -> [Team] {
+        var teams: [String: Team] = [:]
+        for match in try await cupSchedule(slug) {
+            for team in [match.home.team, match.away.team] where team.id != idPrefix + team.name {
+                teams[team.id] = team
+            }
+        }
+        return teams.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// Superettan and Svenska Cupen matches for one team.
@@ -77,6 +95,23 @@ enum Superettan {
               b: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { \(teamFields) }
             }
             """, ["previous": year - 1, "current": year], as: ScheduleDTO.self)
+        return data.matches
+    }
+
+    /// Every match of the cup that is on or was last played, and of the next one.
+    static func cupSchedule(_ slug: String) async throws -> [Match] {
+        let year = currentYear
+        // A cup starts in the year before the one it is named after.
+        let data = try await get("""
+            query($slug: String!, $previous: Int!, $current: Int!, $next: Int!) {
+              current: matchesForLeague(configLeagueName: $slug, configSeasonStartYear: $current) { matches { \(matchFields) configSeasonStartYear } }
+              next: matchesForLeague(configLeagueName: $slug, configSeasonStartYear: $next) { matches { \(matchFields) configSeasonStartYear } }
+              a: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $current) { \(teamFields) }
+              b: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { \(teamFields) }
+              c: teamsForLeague(configLeagueName: "allsvenskan", configSeasonStartYear: $current) { \(teamFields) }
+              d: teamsForLeague(configLeagueName: "allsvenskan", configSeasonStartYear: $previous) { \(teamFields) }
+            }
+            """, ["slug": slug, "previous": year - 1, "current": year, "next": year + 1], as: ScheduleDTO.self)
         return data.matches
     }
 
@@ -214,7 +249,9 @@ enum Superettan {
         var matches: [Match] {
             var logos: [String: URL] = [:]
             for team in [a, b, c, d].flatMap({ $0?.all ?? [] }) {
-                if let code = team.abbrv, logos[code] == nil { logos[code] = team.logo }
+                guard let code = team.abbrv, logos[code] == nil else { continue }
+                logos[code] = team.logo
+                logos[womensPrefix + code] = team.logo
             }
             return [previous, current, next]
                 .flatMap { $0?.matches ?? [] }
@@ -276,7 +313,8 @@ enum Superettan {
                 // No match starts at midnight; it means only the date is set.
                 timeConfirmed: !(clock.hour == 0 && clock.minute == 0),
                 leagueSlug: configLeagueName,
-                leagueName: leagueName ?? "",
+                // The feed gives both cups the same name.
+                leagueName: LeagueGroup.leagueName(slug: configLeagueName) ?? leagueName ?? "",
                 season: configSeasonStartYear,
                 home: Side(team: home, score: showScore ? homeTeamScore : nil, shootout: nil),
                 away: Side(team: away, score: showScore ? visitingTeamScore : nil, shootout: nil),
@@ -335,7 +373,8 @@ enum Superettan {
 
     private static func team(name: String, code: String, logo: URL?) -> Team {
         // Lower-league cup opponents have no code.
-        let abbreviation = code.isEmpty ? String(name.prefix(3)).uppercased() : code
+        var abbreviation = code.isEmpty ? String(name.prefix(3)).uppercased() : code
+        if abbreviation.count > 4, abbreviation.hasPrefix(womensPrefix) { abbreviation.removeFirst(womensPrefix.count) }
         return Team(
             id: espnIDsByCode[code] ?? idPrefix + (code.isEmpty ? name : code),
             name: name,

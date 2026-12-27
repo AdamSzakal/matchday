@@ -279,7 +279,7 @@ struct EventDTO: Decodable {
            let id = page?.components(separatedBy: "/league/").dropFirst().first {
             slug = "rugby/\(id)"
         }
-        let name = sport == .football ? nil : LeagueGroup.leagueName(slug: slug) ?? sport.rawValue
+        let name = LeagueGroup.leagueName(slug: slug) ?? (sport == .football ? nil : sport.rawValue)
         let statusText: String?
         switch sport {
         case .football: statusText = status?.text

@@ -5,6 +5,7 @@ enum Feeds {
     static func teams(in slug: String) async throws -> [Team] {
         switch slug {
         case Superettan.leagueSlug: return try await Superettan.teams()
+        case Superettan.cupSlug, Superettan.womensCupSlug: return try await Superettan.cupTeams(slug)
         case SHL.leagueSlug: return try await SHL.teams()
         case _ where WorldRugby.covers(leagueSlug: slug): return try await WorldRugby.teams(in: slug)
         default: return try await ESPN.teams(in: slug)
@@ -38,8 +39,11 @@ enum Feeds {
         }
         for slug in leagues where slug != SHL.leagueSlug && !WorldRugby.covers(leagueSlug: slug) {
             requests.append {
-                slug == Superettan.leagueSlug
-                    ? try await Superettan.leagueSchedule() : try await ESPN.leagueSchedule(slug)
+                switch slug {
+                case Superettan.leagueSlug: return try await Superettan.leagueSchedule()
+                case Superettan.cupSlug, Superettan.womensCupSlug: return try await Superettan.cupSchedule(slug)
+                default: return try await ESPN.leagueSchedule(slug)
+                }
             }
         }
         return requests

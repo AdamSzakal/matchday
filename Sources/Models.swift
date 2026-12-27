@@ -192,6 +192,19 @@ struct LeagueGroup: Identifiable {
             League(slug: "gre.1", name: "Greek Super League"),
             League(slug: "rus.1", name: "Russian Premier League")
         ]),
+        LeagueGroup(sport: .football, name: "National cups", leagues: [
+            League(slug: Superettan.cupSlug, name: "Svenska Cupen"),
+            League(slug: "eng.fa", name: "FA Cup"),
+            League(slug: "eng.league_cup", name: "League Cup (England)"),
+            League(slug: "sco.tennents", name: "Scottish Cup"),
+            League(slug: "sco.cis", name: "Scottish League Cup"),
+            League(slug: "esp.copa_del_rey", name: "Copa del Rey"),
+            League(slug: "ita.coppa_italia", name: "Coppa Italia"),
+            League(slug: "ger.dfb_pokal", name: "DFB-Pokal"),
+            League(slug: "fra.coupe_de_france", name: "Coupe de France"),
+            League(slug: "ned.cup", name: "KNVB Beker"),
+            League(slug: "por.taca.portugal", name: "Taça de Portugal")
+        ]),
         LeagueGroup(sport: .football, name: "European cups", leagues: [
             League(slug: "uefa.champions", name: "Champions League"),
             League(slug: "uefa.europa", name: "Europa League"),
@@ -203,15 +216,18 @@ struct LeagueGroup: Identifiable {
             League(slug: "fra.w.1", name: "Première Ligue"),
             League(slug: "ned.w.1", name: "Vrouwen Eredivisie"),
             League(slug: "usa.nwsl", name: "NWSL"),
-            League(slug: "uefa.wchampions", name: "Women's Champions League")
+            League(slug: "uefa.wchampions", name: "Women's Champions League"),
+            League(slug: Superettan.womensCupSlug, name: "Svenska Cupen, women"),
+            League(slug: "eng.w.fa", name: "Women's FA Cup")
         ]),
         LeagueGroup(sport: .football, name: "Americas and Saudi Arabia", leagues: [
+            League(slug: "conmebol.libertadores", name: "Copa Libertadores"),
             League(slug: "usa.1", name: "MLS"),
             League(slug: "mex.1", name: "Liga MX"),
             League(slug: "ksa.1", name: "Saudi Pro League")
         ]),
         LeagueGroup(sport: .football, name: "National teams", leagues: [
-            League(slug: "uefa.nations", name: "Europe (Nations League)"),
+            League(slug: "uefa.nations", name: "Nations League"),
             League(slug: "fifa.world", name: "World Cup")
         ]),
         LeagueGroup(sport: .hockey, name: "Ice hockey", leagues: [
