@@ -99,7 +99,7 @@ struct TeamFilter: View {
 
     var body: some View {
         if store.teams.count > 1 {
-            Picker("Show", selection: $store.teamFilter) {
+            LabeledPicker(label: "Show", selection: $store.teamFilter) {
                 Text("All teams").tag(String?.none)
                 Divider()
                 ForEach(store.teams) { team in
@@ -403,12 +403,12 @@ struct TeamsView: View {
 
                 SectionTitle(text: "Add teams")
                 VStack(spacing: 8) {
-                    Picker("Sport", selection: $store.sport) {
+                    LabeledPicker(label: "Sport", selection: $store.sport) {
                         ForEach(Sport.allCases) { sport in
                             Text(sport.rawValue).tag(sport)
                         }
                     }
-                    Picker("League", selection: $store.leagueSlug) {
+                    LabeledPicker(label: "League", selection: $store.leagueSlug) {
                         ForEach(LeagueGroup.all.filter { $0.sport == store.sport }) { group in
                             Section(group.name) {
                                 ForEach(group.leagues) { league in
@@ -563,6 +563,26 @@ struct SettingsView: View {
 }
 
 // MARK: - Shared
+
+/// A menu with a small label, left aligned so that stacked ones line up.
+struct LabeledPicker<Value: Hashable, Options: View>: View {
+    let label: String
+    @Binding var selection: Value
+    @ViewBuilder let options: () -> Options
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(width: 40, alignment: .leading)
+                .accessibilityHidden(true)
+            Picker(label, selection: $selection, content: options)
+                .labelsHidden()
+            Spacer(minLength: 0)
+        }
+    }
+}
 
 struct EmptyNote: View {
     let title: String
