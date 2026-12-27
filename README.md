@@ -2,6 +2,14 @@
 
 A macOS menu bar app with fixtures, results and live scores for the football, ice hockey and rugby teams you follow.
 
+During a live game, the menu bar shows the score:
+
+<img src="docs/menu-bar.png" alt="Two team crests with the score 4–2 between them" height="26">
+
+| Matches | Results | Teams |
+|---|---|---|
+| <img src="docs/matches.png" alt="Live and upcoming matches" width="260"> | <img src="docs/results.png" alt="Results for one team" width="260"> | <img src="docs/teams.png" alt="Choosing a sport, league and teams" width="260"> |
+
 ## Install
 
 Needs macOS 12 or later, on Apple silicon or Intel. You don't need Xcode, only Apple's free Command Line Tools. The script offers to install them if they are missing.
