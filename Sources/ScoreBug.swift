@@ -6,6 +6,9 @@ enum ScoreLayout: String, CaseIterable, Identifiable {
     case logos = "Logos"
     case logosAndNames = "Logos and names"
     var id: String { rawValue }
+
+    /// Short, as the control can make every choice as wide as the longest one.
+    var title: String { self == .logosAndNames ? "Both" : rawValue }
 }
 
 private let padding: CGFloat = 5

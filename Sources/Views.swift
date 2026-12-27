@@ -135,9 +135,9 @@ struct FooterView: View {
                 Button {
                     store.refreshNow()
                 } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
+                    Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(IconButtonStyle())
                 .help("Refresh")
                 .accessibilityLabel("Refresh")
                 .disabled(store.followsNothing)
@@ -865,16 +865,16 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Picker("Score in the menu bar", selection: $store.scoreLayout) {
                                 ForEach(ScoreLayout.allCases) { layout in
-                                    Text(layout.rawValue).tag(layout)
+                                    Text(layout.title).tag(layout)
                                 }
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
                             if let match = store.menuBarMatch ?? store.finishedMatches.first {
                                 ScoreExample(match: match, layout: store.scoreLayout)
-                                    .frame(maxWidth: .infinity)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Layout.inset)
                     }
                 }
@@ -1005,7 +1005,7 @@ struct FollowedTeamRow: View {
                 } label: {
                     Image(systemName: "arrow.up.to.line")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(IconButtonStyle())
                 .help("Show this team first in the menu bar")
                 .accessibilityLabel("Move \(team.name) to the top")
             }
@@ -1014,7 +1014,7 @@ struct FollowedTeamRow: View {
             } label: {
                 Image(systemName: "minus.circle")
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(IconButtonStyle())
             .help("Stop following")
             .accessibilityLabel("Stop following \(team.name)")
         }
@@ -1035,9 +1035,8 @@ struct FollowedLeagueRow: View {
                 store.toggleAlerts(for: league)
             } label: {
                 Image(systemName: league.notifies ? "bell.fill" : "bell.slash")
-                    .frame(width: 18)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(IconButtonStyle())
             .help(league.notifies ? "Notifications are on for every match" : "Notifications are off")
             .accessibilityLabel("Notifications for \(league.name)")
             .accessibilityValue(league.notifies ? "On" : "Off")
@@ -1046,7 +1045,7 @@ struct FollowedLeagueRow: View {
             } label: {
                 Image(systemName: "minus.circle")
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(IconButtonStyle())
             .help("Stop following")
             .accessibilityLabel("Stop following \(league.name)")
         }
@@ -1201,12 +1200,42 @@ struct RowButtonStyle: ButtonStyle {
     }
 }
 
-private struct HoverHighlight<Content: View>: View {
-    /// Does the job of @State, see the top of this file.
-    final class Hover: ObservableObject {
-        @Published var isInside = false
+/// For buttons that are only an icon: brightens it and puts a box behind it under the pointer.
+struct IconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        IconHighlight(icon: configuration.label, isPressed: configuration.isPressed)
     }
+}
 
+private struct IconHighlight: View {
+    let icon: ButtonStyleConfiguration.Label
+    let isPressed: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @StateObject private var hover = Hover()
+
+    var body: some View {
+        let isLit = isEnabled && (hover.isInside || isPressed)
+        icon
+            .foregroundColor(isLit ? .primary : .secondary)
+            .opacity(isEnabled ? 1 : 0.4)
+            .frame(width: 22, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.primary.opacity(!isLit ? 0 : isPressed ? 0.2 : 0.12))
+            )
+            .contentShape(Rectangle())
+            .onHover { hover.isInside = $0 }
+            // The box reaches outside the icon's place in the row, so that rows stay as tall as they are.
+            .padding(-3)
+    }
+}
+
+/// Does the job of @State, see the top of this file.
+private final class Hover: ObservableObject {
+    @Published var isInside = false
+}
+
+private struct HoverHighlight<Content: View>: View {
     let isOn: Bool
     let isPressed: Bool
     @ViewBuilder let content: () -> Content

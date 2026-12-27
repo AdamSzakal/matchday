@@ -68,8 +68,7 @@ final class Updater: ObservableObject {
         guard let release = available, state != .installing else { return }
         state = .installing
         do {
-            let app = Bundle.main.bundleURL
-            try Self.checkReplaceable(app)
+            let app = try Self.replaceableApp()
             // On the app's own disk, so that the swap is a rename.
             let folder = try FileManager.default.url(
                 for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true
@@ -139,14 +138,28 @@ final class Updater: ObservableObject {
         version.compare(other, options: .numeric) == .orderedDescending
     }
 
-    private static func checkReplaceable(_ app: URL) throws {
-        // macOS runs a downloaded app from a read-only copy until it has been moved.
+    /// Where the running app is installed.
+    private static func replaceableApp() throws -> URL {
+        let app = originalLocation(of: Bundle.main.bundleURL)
         let files = FileManager.default
-        guard !app.path.contains("/AppTranslocation/"),
-              files.isWritableFile(atPath: app.path),
+        guard !isHiddenCopy(app), files.isWritableFile(atPath: app.path),
               files.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
-            throw UpdateError(message: "Move Matchday to Applications first")
+            throw UpdateError(message: "Can't replace the app. Download it from GitHub")
         }
+        return app
+    }
+
+    /// macOS can run a downloaded app from a hidden read-only copy, even one that is in Applications.
+    private static func isHiddenCopy(_ app: URL) -> Bool { app.path.contains("/AppTranslocation/") }
+
+    /// The app that a hidden copy was made from. Security has a function for this, but no header for it.
+    private static func originalLocation(of app: URL) -> URL {
+        typealias Lookup = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+        guard isHiddenCopy(app),
+              let security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
+              let symbol = dlsym(security, "SecTranslocateCreateOriginalPathForURL"),
+              let original = unsafeBitCast(symbol, to: Lookup.self)(app as CFURL, nil) else { return app }
+        return original.takeRetainedValue() as URL
     }
 
     /// Returns the unpacked app, once it is known to be intact, the right one and able to run here.
