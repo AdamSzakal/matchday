@@ -200,12 +200,6 @@ enum Superettan {
 
     private static var currentYear: Int { swedishCalendar.component(.year, from: Date()) }
 
-    private static func date(from text: String) -> Date? {
-        let format = ISO8601DateFormatter()
-        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return format.date(from: text) ?? ISO8601DateFormatter().date(from: text)
-    }
-
     // MARK: Feed format
 
     private struct TeamListDTO: Decodable {
@@ -295,7 +289,7 @@ enum Superettan {
         let matchEvents: [Lossy<EventDTO>]?
 
         func match(logos: [String: URL]) -> Match? {
-            guard let kickoff = Superettan.date(from: startDate) else { return nil }
+            guard let kickoff = ISODate.date(from: startDate) else { return nil }
             let phase = self.phase
             let showScore = phase == .live || phase == .finished
             let home = Superettan.team(

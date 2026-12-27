@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import os
 import SwiftUI
 import UserNotifications
 
@@ -21,12 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = Store()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
-    private let scoreAnimator = ScoreAnimator()
+    private let scoreView = ScoreView()
     private var icon: NSImage?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Notifier.setUp()
+        Notifier.requestPermission()
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -48,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: RootView(store: store))
 
         store.objectWillChange
-            .merge(with: CrestStore.shared.objectWillChange)
+            .merge(with: CrestStore.shared.objectWillChange, store.turnChanged)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateTitle() }
             .store(in: &cancellables)
@@ -66,7 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         // First launch: show the teams that are followed from the start.
         if store.isFirstLaunch {
-            Notifier.requestPermission()
             store.page = .settings
             store.isAdding = true
             Task { [weak self] in
@@ -80,13 +81,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button else { return }
         if let match = store.menuBarMatch {
             let content = ScoreBug.content(match, among: store.menuBarMatches, layout: store.scoreLayout)
-            scoreAnimator.show(content, in: button)
-            button.title = ""
+            scoreView.show(content, in: button)
+            if !button.title.isEmpty { button.title = "" }
             button.setAccessibilityLabel("\(match.fullScore), \(match.statusText)")
             return
         }
         if button.image !== icon {
-            scoreAnimator.stop()
+            scoreView.hide()
             button.image = icon
             button.setAccessibilityLabel(nil)
         }
@@ -124,11 +125,19 @@ enum Notifier {
     @MainActor static var onUpdateTapped: (() -> Void)?
 
     private static let presenter = NotificationPresenter()
+    /// To read: /usr/bin/log show --last 1h --predicate 'category == "alerts"'
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "alerts")
 
     static func setUp() {
         UNUserNotificationCenter.current().delegate = presenter
     }
 
+    /// True if the user, or macOS, has turned Matchday's notifications off.
+    static func isBlocked() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
+    /// macOS only asks the user the first time.
     static func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -140,7 +149,11 @@ enum Notifier {
         content.sound = .default
         if let image = image, let attachment = attachment(image) { content.attachments = [attachment] }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        UNUserNotificationCenter.current().add(request) { error in
+            log.notice("\(title, privacy: .public), \(body, privacy: .public): \(error?.localizedDescription ?? "sent", privacy: .public)")
+            // Better without the picture than not at all.
+            if error != nil, image != nil { send(id: id, title: title, body: body, image: nil) }
+        }
     }
 
     /// macOS shows it at the right of the banner, and takes over the file once the notification is sent.

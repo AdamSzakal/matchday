@@ -39,7 +39,7 @@ This builds the app, installs it in Applications and opens it. Run it again afte
 - **Cups:** follow the big national ones as you would a league, like Svenska Cupen, the FA Cup, Copa del Rey and DFB-Pokal.
 - **Junior tournaments:** the World Juniors in ice hockey, and football's U19 and U21 Euros and U17 and U20 World Cups.
 - **Whole leagues:** choose "Whole league" under "Add teams or a league" in Settings. Its matches get one line each, below those of your teams. The bell turns its notifications off and on. The menu bar shows its matches only while the bell is on, or if you follow no teams.
-- **Notifications:** kick-off, goals (tries in rugby) and full time, with the team's crest or both teams'. Each can be turned off in Settings.
+- **Notifications:** kick-off, goals (tries in rugby) and full time, with the team's crest or both teams'. Each can be turned off in Settings. A goal scored while the Mac slept or the app was closed is announced once it is back, if the match is still on.
 - **Updates:** the app looks for a new release on GitHub every hour. When there is one it tells you, and the Update button installs it and restarts the app. Versions 1.0 and 1.0.1 can't do this, so replace those by hand.
 - **Several live games at once:** they take turns in the menu bar, eight seconds each, starting with the team at the top of your list. A goal jumps the queue, and a right click goes to the next game. The dots beside the score show which game you see.
 

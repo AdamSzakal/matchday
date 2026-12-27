@@ -104,12 +104,6 @@ enum SHL {
         try JSONDecoder().decode(T.self, from: try await fetch(path))
     }
 
-    private static func date(from text: String) -> Date? {
-        let format = ISO8601DateFormatter()
-        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return format.date(from: text)
-    }
-
     // MARK: Feed format
 
     private struct FilterDTO: Decodable {
@@ -198,7 +192,7 @@ enum SHL {
 
         var match: Match? {
             // Playoff games are listed long before either team is known.
-            guard let kickoff = SHL.date(from: rawStartDateTime),
+            guard let kickoff = ISODate.date(from: rawStartDateTime),
                   homeTeamInfo.team != nil || awayTeamInfo.team != nil else { return nil }
             let phase: MatchPhase
             switch state {

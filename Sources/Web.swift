@@ -1,5 +1,24 @@
 import Foundation
 
+/// Dates like "2026-12-27T19:00:00.000Z", with or without the fraction.
+enum ISODate {
+    // Kept, as making one takes far longer than reading a date, and a season has hundreds of matches. Feeds load side
+    // by side, and these may not be used that way.
+    private static let lock = NSLock()
+    private static let plain = ISO8601DateFormatter()
+    private static let withFraction: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    static func date(from text: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return withFraction.date(from: text) ?? plain.date(from: text)
+    }
+}
+
 /// All feeds load through here. A feed that asks for fewer requests is left alone for a while.
 enum Web {
     private static let session: URLSession = {

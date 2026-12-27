@@ -59,15 +59,17 @@ final class Store: ObservableObject {
     @Published private var flippedGroups = Set<String>()
     @Published private(set) var isLoading = false
     @Published private(set) var lastUpdated: Date?
-    /// The match whose turn it is in the menu bar, when several are live.
-    @Published private var turnID: String?
     @Published private var scheduleError: String?
     @Published private var scoreError: String?
     @Published private var loginError: String?
+    @Published private var isBlocked = false
 
     /// False until the first attempt to load fixtures is over.
     var hasLoaded: Bool { lastUpdated != nil || scheduleError != nil }
-    var errorMessage: String? { scoreError ?? scheduleError ?? loginError }
+    var errorMessage: String? {
+        // First, as it means that goals go unnoticed.
+        isBlocked ? "Notifications are off in System Settings" : scoreError ?? scheduleError ?? loginError
+    }
 
     @Published var leagueSlug: String {
         didSet {
@@ -119,6 +121,8 @@ final class Store: ObservableObject {
         static let kickoff = "notifyKickoff"
         static let goals = "notifyGoals"
         static let fullTime = "notifyFullTime"
+        static let leagueAlerts = "leagueAlertsOn"
+        static let knownScores = "knownScores"
     }
 
     let isFirstLaunch: Bool
@@ -134,8 +138,20 @@ final class Store: ObservableObject {
     private var finishedAt: [String: Date] = [:]
     private var scoredAt: [String: Date] = [:]
     private var announced = Set<String>()
+    /// The home and away score that the user knows of, for matches that are live or soon will be. Kept across restarts,
+    /// so that a goal scored meanwhile isn't missed.
+    private var knownScores: [String: [Int]] {
+        didSet { defaults.set(knownScores, forKey: Key.knownScores) }
+    }
+    /// When a match got a lower score than before.
+    private var takenBackAt: [String: Date] = [:]
     private var activity: NSObjectProtocol?
     private var turnTask: Task<Void, Never>?
+    /// The match whose turn it is in the menu bar, when several are live. Not published, as the views don't show it.
+    private var turnID: String? {
+        didSet { turnChanged.send() }
+    }
+    let turnChanged = PassthroughSubject<Void, Never>()
     private var isPopoverOpen = false
 
     private let minute: TimeInterval = 60
@@ -162,7 +178,14 @@ final class Store: ObservableObject {
         notifyGoals = stored.bool(forKey: Key.goals)
         notifyFullTime = stored.bool(forKey: Key.fullTime)
         launchAtLogin = LoginItem.isEnabled
+        knownScores = stored.dictionary(forKey: Key.knownScores) as? [String: [Int]] ?? [:]
         if isFirstLaunch { saveTeams() }
+        // Before version 1.0.7, leagues were followed without notifications, and goals went unnoticed.
+        if !stored.bool(forKey: Key.leagueAlerts) {
+            stored.set(true, forKey: Key.leagueAlerts)
+            for index in leagues.indices { leagues[index].notifies = true }
+            saveLeagues()
+        }
     }
 
     // MARK: What the views show
@@ -548,6 +571,9 @@ final class Store: ObservableObject {
         } while Date() >= nextScheduleAt
 
         if isPopoverOpen { loadTablesIfNeeded() }
+        rememberUpcoming()
+        let blocked = await Notifier.isBlocked()
+        if isBlocked != blocked { isBlocked = blocked }
         updateActivity()
         if turnTask == nil { nextTurn() }
         objectWillChange.send()
@@ -606,7 +632,11 @@ final class Store: ObservableObject {
     /// Team schedules lag behind scoreboards, so they never overwrite a match
     /// that is already under way or finished with an earlier state.
     private func reconcile(existing: Match?, incoming: Match) -> Match {
-        guard let old = existing, old.phase == .live || old.phase == .finished else { return incoming }
+        guard let old = existing, old.phase == .live || old.phase == .finished else {
+            // Without a known score, this one can't be trusted to be the latest.
+            if let old = existing, knownScores[incoming.id] != nil { announce(old: old, new: incoming) }
+            return incoming
+        }
         guard abs(old.kickoff.timeIntervalSince(incoming.kickoff)) < 24 * hour else { return incoming }
         if incoming.phase == .upcoming || incoming.phase == .live { return old }
         var result = incoming
@@ -697,11 +727,11 @@ final class Store: ObservableObject {
                 match.leagueName = old.leagueName
                 if match.link == nil { match.link = old.link }
             }
+            announce(old: old, new: match)
             guard old != match else { continue }
             let hasScored = old.map { $0.totalGoals != match.totalGoals } ?? false
             if old?.phase == .live && match.phase == .finished { finishedAt[match.id] = Date() }
             if hasScored { scoredAt[match.id] = Date() }
-            announce(old: old, new: match)
             matches[match.id] = match
             // A goal jumps the queue, and stays up a little longer. Not while the popover hangs from the score.
             let queue = menuBarMatches
@@ -713,30 +743,31 @@ final class Store: ObservableObject {
 
     // MARK: Notifications
 
+    /// Called for every score that comes in, also when nothing has changed.
     private func announce(old: Match?, new: Match) {
-        guard let old = old, isAnnounced(new) else { return }
-        let justKickedOff = old.phase == .upcoming && new.phase == .live
+        let justKickedOff = old?.phase == .upcoming && new.phase == .live
             && Date().timeIntervalSince(new.kickoff) < 15 * minute
+        let gains = countGains(old: old, new: new, startsAtZero: justKickedOff)
+        guard isAnnounced(new) else { return }
 
         if justKickedOff && notifyKickoff {
             send(key: "kickoff", match: new, crests: [new.home.team, new.away.team], title: new.sport == .hockey ? "Face-off" : "Kick-off", body: "\(new.home.team.shortName) – \(new.away.team.shortName)")
         }
 
-        let homeGain = (new.home.score ?? 0) - (old.home.score ?? 0)
-        let awayGain = (new.away.score ?? 0) - (old.away.score ?? 0)
         let isRugby = new.sport == .rugby
         // In rugby only tries count, worth 4 or 5 points. Kicks are worth 3 at most.
         let leastGain = isRugby ? 4 : 1
-        if notifyGoals, new.phase == .live, old.phase == .live || justKickedOff, max(homeGain, awayGain) >= leastGain {
-            let side = homeGain >= leastGain ? new.home : new.away
+        // The winner of a shootout gets a goal in the final score.
+        let endedInShootout = new.phase == .finished && (new.statusText.contains("SO") || old?.statusText == "SO")
+        for (side, gain) in zip([new.home, new.away], gains) where notifyGoals && gain >= leastGain && !endedInShootout {
             var body = new.fullScore
             // Goal details can arrive after the score, so only name a scorer when they match.
-            let hasScorer = isRugby ? new.goals.count > old.goals.count : new.goals.count == new.totalGoals
+            let hasScorer = isRugby ? new.goals.count > (old?.goals.count ?? 0) : new.goals.count == new.totalGoals
             if hasScorer, let goal = new.goals.last(where: { $0.teamID == side.team.id }) {
                 body += " · \(goal.scorer) \(goal.minute)"
             }
             send(
-                key: "goal-\(new.home.score ?? 0)-\(new.away.score ?? 0)",
+                key: "goal-\(side.team.id)-\(new.home.score ?? 0)-\(new.away.score ?? 0)",
                 match: new,
                 crests: [side.team],
                 title: "\(isRugby ? "Try" : "Goal") for \(side.team.shortName)",
@@ -744,9 +775,50 @@ final class Store: ObservableObject {
             )
         }
 
-        if notifyFullTime, old.phase == .live, new.phase == .finished {
+        if notifyFullTime, old?.phase == .live, new.phase == .finished {
             send(key: "end", match: new, crests: [new.home.team, new.away.team], title: "Full time", body: new.fullScore)
         }
+    }
+
+    /// What the home and away team have scored since the last known score, which this updates.
+    private func countGains(old: Match?, new: Match, startsAtZero: Bool) -> [Int] {
+        // The goal that ends a match in overtime arrives together with the end.
+        guard new.phase == .live || (new.phase == .finished && old?.phase == .live) else { return [0, 0] }
+        let score = [new.home.score ?? 0, new.away.score ?? 0]
+        // There is no telling when the goals were scored in a match that was already on when it was first seen.
+        let known = knownScores[new.id] ?? (startsAtZero ? [0, 0] : score)
+        var next = zip(score, known).map { max($0, $1) }
+        if next == score {
+            takenBackAt[new.id] = nil
+        } else {
+            // Either a goal was taken back or the feed sent an old score. Only the first one lasts.
+            let since = takenBackAt[new.id] ?? Date()
+            takenBackAt[new.id] = since
+            if Date().timeIntervalSince(since) >= minute {
+                takenBackAt[new.id] = nil
+                next = score
+                announced = announced.filter { !$0.hasPrefix("\(new.id)-goal") }
+            }
+        }
+        let latest = new.phase == .live ? next : nil
+        if knownScores[new.id] != latest { knownScores[new.id] = latest }
+        return zip(score, known).map { max(0, $0 - $1) }
+    }
+
+    /// Notes that matches of the next day are at 0–0, so that a goal counts even if the first look at a match comes
+    /// after it, for example when the Mac has been asleep. Also forgets matches that are over.
+    private func rememberUpcoming() {
+        var scores = knownScores.filter { id, _ in
+            matches[id].map { $0.phase != .finished } ?? (scheduleError != nil)
+        }
+        for match in matches.values where match.phase == .upcoming && scores[match.id] == nil {
+            let wait = match.kickoff.timeIntervalSinceNow
+            // One that should have started may be on already, unless its score was just checked.
+            if wait < 24 * hour, wait > 0 || (needsPolling(match, now: Date()) && scoreError == nil) {
+                scores[match.id] = [0, 0]
+            }
+        }
+        if scores != knownScores { knownScores = scores }
     }
 
     private func send(key: String, match: Match, crests: [Team], title: String, body: String) {

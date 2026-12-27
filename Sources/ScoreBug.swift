@@ -16,14 +16,14 @@ private let padding: CGFloat = 5
 /// Draws a score like the ones on TV: a block in each team's color, with the scores between them.
 @MainActor
 enum ScoreBug {
-    private static let height: CGFloat = 16
+    static let height: CGFloat = 16
     private static let logoSide: CGFloat = 13
     private static let nameFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let scoreFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
     private static let ink = NSColor(white: 0.08, alpha: 1)
 
     /// One team's half, from the outer edge to the middle.
-    fileprivate struct Half {
+    fileprivate struct Half: Equatable {
         let color: NSColor
         let logo: NSImage?
         let name: NSAttributedString?
@@ -37,13 +37,13 @@ enum ScoreBug {
     }
 
     /// A match's score, measured and ready to draw.
-    struct Content {
-        /// Changes when there is something else to show.
+    struct Content: Equatable {
+        /// Changes when there is another match or score to show.
         let id: String
         fileprivate let home, away: Half
         fileprivate var homeWidth, awayWidth, dotsWidth: CGFloat
         /// The width of the whole image. The score is at its right.
-        fileprivate var room: CGFloat
+        fileprivate(set) var room: CGFloat
         /// The number of matches that take turns, and which of them this is.
         fileprivate let count: Int
         fileprivate var turn: CGFloat
@@ -57,7 +57,6 @@ enum ScoreBug {
             result.homeWidth = between(\.homeWidth)
             result.awayWidth = between(\.awayWidth)
             result.dotsWidth = between(\.dotsWidth)
-            if progress < 1 { result.room = max(old.room, room) }
             if old.count == count { result.turn = between(\.turn) }
             return result
         }
@@ -80,35 +79,36 @@ enum ScoreBug {
         )
     }
 
-    /// `progress` is how far it has come from `old`, 0 to 1.
-    static func image(_ new: Content, from old: Content? = nil, progress: CGFloat = 1) -> NSImage {
-        let old = old ?? new
-        let current = new.moved(from: old, progress: progress)
-        let scoreWidth = current.homeWidth + 1 + current.awayWidth
-        let size = NSSize(width: current.room, height: height)
-        // Drawn anew each time, as the menu bars of two screens can be light and dark at once.
-        let image = NSImage(size: size, flipped: false) { _ in
-            let right = size.width - current.dotsWidth
-            let bounds = NSRect(x: right - scoreWidth, y: 0, width: scoreWidth, height: height)
-            let middle = bounds.minX + current.homeWidth
-            let isDark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            if new.count > 0 { drawDots(new.count, current: current.turn, x: size.width - 3, isDark: isDark) }
-            let outline = NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4)
-            outline.addClip()
-            NSColor(white: isDark ? 0.88 : 1, alpha: 1).setFill()
-            bounds.fill()
-            ink.withAlphaComponent(0.25).setFill()
-            NSRect(x: middle, y: 0, width: 1, height: height).fill()
-            draw(new.home, from: old.home, progress, outer: bounds.minX, inner: middle, direction: 1)
-            draw(new.away, from: old.away, progress, outer: right, inner: middle + 1, direction: -1)
-            if !isDark {
-                NSColor(white: 0, alpha: 0.2).setStroke()
-                outline.stroke()
-            }
+    static func image(_ match: Match, layout: ScoreLayout) -> NSImage {
+        let content = content(match, layout: layout)
+        return NSImage(size: NSSize(width: content.room, height: height), flipped: false) { _ in
+            draw(content)
             return true
         }
-        image.cacheMode = .never
-        return image
+    }
+
+    /// `progress` is how far it has come from `old`, 0 to 1.
+    static func draw(_ new: Content, from old: Content? = nil, progress: CGFloat = 1) {
+        let old = old ?? new
+        let current = new.moved(from: old, progress: progress)
+        let right = current.room - current.dotsWidth
+        let scoreWidth = current.homeWidth + 1 + current.awayWidth
+        let bounds = NSRect(x: right - scoreWidth, y: 0, width: scoreWidth, height: height)
+        let middle = bounds.minX + current.homeWidth
+        let isDark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if new.count > 0 { drawDots(new.count, current: current.turn, x: current.room - 3, isDark: isDark) }
+        let outline = NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4)
+        outline.addClip()
+        NSColor(white: isDark ? 0.88 : 1, alpha: 1).setFill()
+        bounds.fill()
+        ink.withAlphaComponent(0.25).setFill()
+        NSRect(x: middle, y: 0, width: 1, height: height).fill()
+        draw(new.home, from: old.home, progress, outer: bounds.minX, inner: middle, direction: 1)
+        draw(new.away, from: old.away, progress, outer: right, inner: middle + 1, direction: -1)
+        if !isDark {
+            NSColor(white: 0, alpha: 0.2).setStroke()
+            outline.stroke()
+        }
     }
 
     /// From the top down. More than four don't fit, so then it is a thin line with the current part lit.
@@ -162,7 +162,7 @@ enum ScoreBug {
     ) {
         let blockWidth = old.blockWidth + (new.blockWidth - old.blockWidth) * progress
         let block = NSRect(x: min(outer, outer + direction * blockWidth), y: 0, width: blockWidth, height: height)
-        (old.color.blended(withFraction: progress, of: new.color) ?? new.color).setFill()
+        old.color.mixed(with: new.color, progress: progress).setFill()
         block.fill()
 
         /// The old one fades out before the new one fades in. What is the same in both stays.
@@ -191,52 +191,130 @@ enum ScoreBug {
     }
 }
 
-/// Puts scores in the menu bar, and glides from one to the next.
+/// Shows a score in the menu bar, and glides from one to the next.
+///
+/// macOS draws a menu bar item many times over whenever it changes, so changing it for every frame is slow. Instead, the
+/// glide is a film that is drawn beforehand and played by Core Animation, in place of a still that changes only once.
 @MainActor
-final class ScoreAnimator {
+final class ScoreView: NSView {
     private static let duration: TimeInterval = 0.35
-    private var shown: ScoreBug.Content?
-    private var glide: Task<Void, Never>?
-    /// The score as it is in the middle of a glide.
-    private var position: ScoreBug.Content?
+    private static let frames = 21
+    private let still = Still()
+    private let film = CALayer()
+    private var content: ScoreBug.Content? { still.content }
+    /// What the latest glide started from, and when.
+    private var start: ScoreBug.Content?
+    private var startedAt: TimeInterval = 0
 
-    func show(_ content: ScoreBug.Content, in button: NSButton) {
-        // Drawn again even if it is the same, as a logo may have loaded.
-        guard let old = shown, old.id != content.id, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            if glide == nil || shown?.id != content.id {
-                stop()
-                shown = content
-                button.image = ScoreBug.image(content)
-            }
-            return
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        addSubview(still)
+        film.zPosition = 1
+        layer?.addSublayer(film)
+        // Stays in the middle of the button.
+        autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+    }
+
+    required init?(coder: NSCoder) { fatalError("Not used") }
+
+    /// Clicks go to the button.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private final class Still: NSView {
+        var content: ScoreBug.Content? {
+            didSet { needsDisplay = true }
         }
-        glide?.cancel()
-        // Starts from where an unfinished glide got to.
-        let start = position ?? old
-        shown = content
-        glide = Task { [weak self, weak button] in
-            let began = ProcessInfo.processInfo.systemUptime
-            var time: CGFloat = 0
-            while time < 1 {
-                time = min(1, (ProcessInfo.processInfo.systemUptime - began) / Self.duration)
-                let progress = time * time * (3 - 2 * time)
-                self?.position = content.moved(from: start, progress: progress)
-                button?.image = ScoreBug.image(content, from: start, progress: progress)
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                guard !Task.isCancelled else { return }
-            }
-            self?.position = nil
-            self?.glide = nil
+
+        override func draw(_ dirtyRect: NSRect) {
+            if let content = content { ScoreBug.draw(content) }
+        }
+    }
+
+    func show(_ new: ScoreBug.Content, in button: NSButton) {
+        guard new != content else { return }
+        let old = position
+        let isOther = new.id != content?.id
+        still.content = new
+        if superview == nil || frame.width != new.room {
+            // An empty image makes the button as wide as the score.
+            button.image = NSImage(size: NSSize(width: new.room, height: ScoreBug.height))
+            frame = NSRect(
+                x: button.bounds.midX - new.room / 2, y: button.bounds.midY - ScoreBug.height / 2,
+                width: new.room, height: ScoreBug.height
+            )
+            still.frame = bounds
+            if superview == nil { button.addSubview(self) }
+        }
+        guard isOther else { return }
+        stopGlide()
+        // A wider score doesn't fit in the film.
+        if let old = old, old.room <= new.room, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            glide(from: old, to: new)
         }
     }
 
     /// For when something else takes the score's place.
-    func stop() {
-        glide?.cancel()
-        glide = nil
-        position = nil
-        shown = nil
+    func hide() {
+        stopGlide()
+        removeFromSuperview()
+        still.content = nil
     }
+
+    private func stopGlide() {
+        film.removeAllAnimations()
+        still.layer?.removeAllAnimations()
+        start = nil
+    }
+
+    private func glide(from old: ScoreBug.Content, to new: ScoreBug.Content) {
+        var images: [CGImage] = []
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            images = (0..<Self.frames).compactMap {
+                image(of: new, from: old, progress: Self.eased(CGFloat($0) / CGFloat(Self.frames)))
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        film.frame = bounds
+        let play = CAKeyframeAnimation(keyPath: "contents")
+        play.values = images
+        play.calculationMode = .discrete
+        play.duration = Self.duration
+        film.add(play, forKey: "glide")
+        // Out of sight meanwhile.
+        let hide = CABasicAnimation(keyPath: "opacity")
+        hide.fromValue = 0
+        hide.toValue = 0
+        hide.duration = Self.duration
+        still.layer?.add(hide, forKey: "glide")
+        CATransaction.commit()
+        start = old
+        startedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func image(of new: ScoreBug.Content, from old: ScoreBug.Content, progress: CGFloat) -> CGImage? {
+        let scale = window?.backingScaleFactor ?? 2
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let context = CGContext(
+            data: nil, width: Int(new.room * scale), height: Int(ScoreBug.height * scale), bitsPerComponent: 8,
+            bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        ScoreBug.draw(new, from: old, progress: progress)
+        return context.makeImage()
+    }
+
+    /// The score as it looks now, which may be in the middle of a glide.
+    private var position: ScoreBug.Content? {
+        guard let start = start else { return content }
+        let time = (ProcessInfo.processInfo.systemUptime - startedAt) / Self.duration
+        return time < 1 ? content?.moved(from: start, progress: Self.eased(time)) : content
+    }
+
+    private static func eased(_ time: CGFloat) -> CGFloat { time * time * (3 - 2 * time) }
 }
 
 /// A logo's pixels, for drawing it in one color and for finding its main color.
@@ -334,6 +412,17 @@ private extension NSColor {
         self.init(
             srgbRed: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
             blue: CGFloat(value & 255) / 255, alpha: 1
+        )
+    }
+
+    /// Unlike `blended(withFraction:of:)`, this stays in sRGB, so that it ends at exactly the other color.
+    func mixed(with other: NSColor, progress: CGFloat) -> NSColor {
+        guard let old = usingColorSpace(.sRGB), let new = other.usingColorSpace(.sRGB) else { return other }
+        func between(_ part: KeyPath<NSColor, CGFloat>) -> CGFloat {
+            old[keyPath: part] + (new[keyPath: part] - old[keyPath: part]) * progress
+        }
+        return NSColor(
+            srgbRed: between(\.redComponent), green: between(\.greenComponent), blue: between(\.blueComponent), alpha: 1
         )
     }
 

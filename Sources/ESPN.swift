@@ -172,7 +172,7 @@ enum ESPN {
     }()
 
     static func date(from text: String) -> Date? {
-        shortDate.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        shortDate.date(from: text) ?? ISODate.date(from: text)
     }
 }
 
