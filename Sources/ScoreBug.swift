@@ -23,7 +23,7 @@ enum ScoreBug {
     private static let ink = NSColor(white: 0.08, alpha: 1)
 
     /// One team's half, from the outer edge to the middle.
-    private struct Half {
+    fileprivate struct Half {
         let color: NSColor
         let logo: NSImage?
         let name: NSAttributedString?
@@ -36,20 +36,71 @@ enum ScoreBug {
         }
     }
 
-    static func image(_ match: Match, layout: ScoreLayout) -> NSImage {
+    /// A match's score, measured and ready to draw.
+    struct Content {
+        /// Changes when there is something else to show.
+        let id: String
+        fileprivate let home, away: Half
+        fileprivate var homeWidth, awayWidth, dotsWidth: CGFloat
+        /// The width of the whole image. The score is at its right.
+        fileprivate var room: CGFloat
+        /// The number of matches that take turns, and which of them this is.
+        fileprivate let count: Int
+        fileprivate var turn: CGFloat
+
+        /// With the widths it has part of the way from `old`.
+        func moved(from old: Content, progress: CGFloat) -> Content {
+            func between(_ value: KeyPath<Content, CGFloat>) -> CGFloat {
+                old[keyPath: value] + (self[keyPath: value] - old[keyPath: value]) * progress
+            }
+            var result = self
+            result.homeWidth = between(\.homeWidth)
+            result.awayWidth = between(\.awayWidth)
+            result.dotsWidth = between(\.dotsWidth)
+            if progress < 1 { result.room = max(old.room, room) }
+            if old.count == count { result.turn = between(\.turn) }
+            return result
+        }
+    }
+
+    /// `queue` has the matches that take turns. If there are several, dots show which one this is. All of them get room
+    /// for the widest one: macOS moves the right edge back and forth when a menu bar item changes its width.
+    static func content(_ match: Match, among queue: [Match] = [], layout: ScoreLayout) -> Content {
         let home = half(match.home, layout), away = half(match.away, layout)
-        let size = NSSize(width: home.width + 1 + away.width, height: height)
+        let count = queue.count > 1 ? queue.count : 0
+        let turn = queue.firstIndex { $0.id == match.id } ?? 0
+        let dotsWidth: CGFloat = count == 0 ? 0 : 7
+        let widths = queue.map { half($0.home, layout).width + 1 + half($0.away, layout).width }
+        return Content(
+            id: "\(match.id) \(match.home.score ?? 0)–\(match.away.score ?? 0) \(turn)/\(count) \(layout.rawValue)",
+            home: home, away: away,
+            homeWidth: home.width, awayWidth: away.width, dotsWidth: dotsWidth,
+            room: (widths.max() ?? home.width + 1 + away.width) + dotsWidth,
+            count: count, turn: CGFloat(turn)
+        )
+    }
+
+    /// `progress` is how far it has come from `old`, 0 to 1.
+    static func image(_ new: Content, from old: Content? = nil, progress: CGFloat = 1) -> NSImage {
+        let old = old ?? new
+        let current = new.moved(from: old, progress: progress)
+        let scoreWidth = current.homeWidth + 1 + current.awayWidth
+        let size = NSSize(width: current.room, height: height)
         // Drawn anew each time, as the menu bars of two screens can be light and dark at once.
-        let image = NSImage(size: size, flipped: false) { bounds in
+        let image = NSImage(size: size, flipped: false) { _ in
+            let right = size.width - current.dotsWidth
+            let bounds = NSRect(x: right - scoreWidth, y: 0, width: scoreWidth, height: height)
+            let middle = bounds.minX + current.homeWidth
             let isDark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            if new.count > 0 { drawDots(new.count, current: current.turn, x: size.width - 3, isDark: isDark) }
             let outline = NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4)
             outline.addClip()
             NSColor(white: isDark ? 0.88 : 1, alpha: 1).setFill()
             bounds.fill()
             ink.withAlphaComponent(0.25).setFill()
-            NSRect(x: home.width, y: 0, width: 1, height: height).fill()
-            draw(home, from: 0, direction: 1)
-            draw(away, from: bounds.maxX, direction: -1)
+            NSRect(x: middle, y: 0, width: 1, height: height).fill()
+            draw(new.home, from: old.home, progress, outer: bounds.minX, inner: middle, direction: 1)
+            draw(new.away, from: old.away, progress, outer: right, inner: middle + 1, direction: -1)
             if !isDark {
                 NSColor(white: 0, alpha: 0.2).setStroke()
                 outline.stroke()
@@ -58,6 +109,26 @@ enum ScoreBug {
         }
         image.cacheMode = .never
         return image
+    }
+
+    /// From the top down. More than four don't fit, so then it is a thin line with the current part lit.
+    private static func drawDots(_ count: Int, current: CGFloat, x: CGFloat, isDark: Bool) {
+        let color = NSColor(white: isDark ? 1 : 0, alpha: 1)
+        func fill(_ y: CGFloat, _ length: CGFloat, _ alpha: CGFloat) {
+            color.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 3, height: length), xRadius: 1.5, yRadius: 1.5).fill()
+        }
+        if count > 4 {
+            let part = height / CGFloat(count), length = max(part, 4)
+            fill(0, height, 0.3)
+            fill((height - length) * (1 - current / CGFloat(count - 1)), length, 1)
+            return
+        }
+        let top = (height + CGFloat(count) * 4 - 1) / 2 - 3
+        for index in 0..<count {
+            let light = max(0, 1 - abs(CGFloat(index) - current))
+            fill(top - CGFloat(index) * 4, 3, 0.35 + 0.65 * light)
+        }
     }
 
     private static func half(_ side: Side, _ layout: ScoreLayout) -> Half {
@@ -84,30 +155,87 @@ enum ScoreBug {
         NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: ink])
     }
 
-    /// `direction` is 1 for the home team, which goes from left to right, and -1 for the away team.
-    private static func draw(_ half: Half, from edge: CGFloat, direction: CGFloat) {
-        var x = edge
-        /// The next `width` points.
-        func take(_ width: CGFloat) -> CGFloat {
-            defer { x += direction * width }
-            return min(x, x + direction * width)
+    /// `outer` and `inner` are the half's edges. `direction` is 1 for the home team, which goes from left to right, and
+    /// -1 for the away team.
+    private static func draw(
+        _ new: Half, from old: Half, _ progress: CGFloat, outer: CGFloat, inner: CGFloat, direction: CGFloat
+    ) {
+        let blockWidth = old.blockWidth + (new.blockWidth - old.blockWidth) * progress
+        let block = NSRect(x: min(outer, outer + direction * blockWidth), y: 0, width: blockWidth, height: height)
+        (old.color.blended(withFraction: progress, of: new.color) ?? new.color).setFill()
+        block.fill()
+
+        /// The old one fades out before the new one fades in. What is the same in both stays.
+        func fade<Item: Equatable>(_ old: Item?, _ new: Item?, draw: (Item) -> Void) {
+            let isSame = old == new
+            guard let item = isSame || progress >= 0.5 ? new : old else { return }
+            let context = NSGraphicsContext.current?.cgContext
+            context?.setAlpha(isSame ? 1 : abs(2 * progress - 1))
+            draw(item)
+            context?.setAlpha(1)
+        }
+        /// `edge` is the side of the text that stays in place, and `direction` is where the text goes from there.
+        func put(_ text: NSAttributedString, at edge: CGFloat, direction: CGFloat) {
+            let size = text.size(), width = ceil(size.width)
+            text.draw(at: NSPoint(x: min(edge, edge + direction * width), y: (height - size.height) / 2))
         }
 
-        let block = NSRect(x: take(half.blockWidth), y: 0, width: half.blockWidth, height: height)
-        half.color.setFill()
-        block.fill()
-        if let logo = half.logo {
+        fade(old.logo, new.logo) { logo in
             logo.draw(in: NSRect(
                 x: block.midX - logo.size.width / 2, y: block.midY - logo.size.height / 2,
                 width: logo.size.width, height: logo.size.height
             ))
         }
-        for text in [half.name, half.score].compactMap({ $0 }) {
-            _ = take(padding)
-            let size = text.size()
-            text.draw(at: NSPoint(x: take(ceil(size.width)), y: (height - size.height) / 2))
-            if text === half.name { _ = take(2) }
+        fade(old.name, new.name) { put($0, at: outer + direction * (blockWidth + padding), direction: direction) }
+        fade(old.score, new.score) { put($0, at: inner - direction * padding, direction: -direction) }
+    }
+}
+
+/// Puts scores in the menu bar, and glides from one to the next.
+@MainActor
+final class ScoreAnimator {
+    private static let duration: TimeInterval = 0.35
+    private var shown: ScoreBug.Content?
+    private var glide: Task<Void, Never>?
+    /// The score as it is in the middle of a glide.
+    private var position: ScoreBug.Content?
+
+    func show(_ content: ScoreBug.Content, in button: NSButton) {
+        // Drawn again even if it is the same, as a logo may have loaded.
+        guard let old = shown, old.id != content.id, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            if glide == nil || shown?.id != content.id {
+                stop()
+                shown = content
+                button.image = ScoreBug.image(content)
+            }
+            return
         }
+        glide?.cancel()
+        // Starts from where an unfinished glide got to.
+        let start = position ?? old
+        shown = content
+        glide = Task { [weak self, weak button] in
+            let began = ProcessInfo.processInfo.systemUptime
+            var time: CGFloat = 0
+            while time < 1 {
+                time = min(1, (ProcessInfo.processInfo.systemUptime - began) / Self.duration)
+                let progress = time * time * (3 - 2 * time)
+                self?.position = content.moved(from: start, progress: progress)
+                button?.image = ScoreBug.image(content, from: start, progress: progress)
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            self?.position = nil
+            self?.glide = nil
+        }
+    }
+
+    /// For when something else takes the score's place.
+    func stop() {
+        glide?.cancel()
+        glide = nil
+        position = nil
+        shown = nil
     }
 }
 

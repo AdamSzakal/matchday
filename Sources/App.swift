@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = Store()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
+    private let scoreAnimator = ScoreAnimator()
     private var icon: NSImage?
     private var cancellables = Set<AnyCancellable>()
 
@@ -36,7 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let size = NSFont.menuBarFont(ofSize: 0).pointSize
             button.font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
             button.target = self
-            button.action = #selector(togglePopover(_:))
+            button.action = #selector(clicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
 
@@ -77,12 +79,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateTitle() {
         guard let button = statusItem?.button else { return }
         if let match = store.menuBarMatch {
-            button.image = ScoreBug.image(match, layout: store.scoreLayout)
+            let content = ScoreBug.content(match, among: store.menuBarMatches, layout: store.scoreLayout)
+            scoreAnimator.show(content, in: button)
             button.title = ""
             button.setAccessibilityLabel("\(match.fullScore), \(match.statusText)")
             return
         }
         if button.image !== icon {
+            scoreAnimator.stop()
             button.image = icon
             button.setAccessibilityLabel(nil)
         }
@@ -91,8 +95,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if button.title != text { button.title = text }
     }
 
-    @objc private func togglePopover(_ sender: Any?) {
-        if popover.isShown {
+    /// A right click, or one with Control held down, goes to the next live match.
+    @objc private func clicked(_ sender: Any?) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            store.showNextInMenuBar()
+        } else if popover.isShown {
             popover.performClose(sender)
         } else {
             showPopover()

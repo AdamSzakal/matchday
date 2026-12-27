@@ -142,8 +142,7 @@ struct LeagueTable: Hashable {
 struct FollowedLeague: Codable, Hashable, Identifiable {
     let slug: String
     let name: String
-    /// Off from the start, as a full round can mean 30 goals.
-    var notifies = false
+    var notifies = true
     var id: String { slug }
 }
 

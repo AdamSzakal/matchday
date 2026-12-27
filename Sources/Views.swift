@@ -1113,7 +1113,7 @@ struct ScoreExample: View {
     let layout: ScoreLayout
 
     var body: some View {
-        Image(nsImage: ScoreBug.image(match, layout: layout))
+        Image(nsImage: ScoreBug.image(ScoreBug.content(match, layout: layout)))
             .accessibilityLabel("Example: \(match.fullScore)")
     }
 }

@@ -59,6 +59,8 @@ final class Store: ObservableObject {
     @Published private var flippedGroups = Set<String>()
     @Published private(set) var isLoading = false
     @Published private(set) var lastUpdated: Date?
+    /// The match whose turn it is in the menu bar, when several are live.
+    @Published private var turnID: String?
     @Published private var scheduleError: String?
     @Published private var scoreError: String?
     @Published private var loginError: String?
@@ -133,6 +135,7 @@ final class Store: ObservableObject {
     private var scoredAt: [String: Date] = [:]
     private var announced = Set<String>()
     private var activity: NSObjectProtocol?
+    private var turnTask: Task<Void, Never>?
     private var isPopoverOpen = false
 
     private let minute: TimeInterval = 60
@@ -295,19 +298,56 @@ final class Store: ObservableObject {
         return leagueTeams.filter { $0.name.localizedStandardContains(text) }
     }
 
-    /// The match whose crests and score take the icon's place in the menu bar.
-    var menuBarMatch: Match? {
-        guard menuBarMode != .iconOnly else { return nil }
+    /// The matches that take turns in the menu bar.
+    var menuBarMatches: [Match] {
+        guard menuBarMode != .iconOnly else { return [] }
         let live = liveMatches.filter(isForMenuBar)
-        if teams.isEmpty {
-            return live.max { (scoredAt[$0.id] ?? $0.kickoff) < (scoredAt[$1.id] ?? $1.kickoff) } ?? justFinished
-        }
-        return live.first ?? justFinished
+        let announced = live.filter(isAnnounced)
+        if !announced.isEmpty { return announced }
+        // Whole leagues without notifications would make for a long queue, so only the latest to score shows.
+        let latest = live.max { (scoredAt[$0.id] ?? $0.kickoff) < (scoredAt[$1.id] ?? $1.kickoff) }
+        return [latest ?? justFinished].compactMap { $0 }
     }
 
-    /// League matches only count for those who follow no team: they would switch the score at every goal.
+    /// The match whose crests and score take the icon's place in the menu bar.
+    var menuBarMatch: Match? {
+        let matches = menuBarMatches
+        return matches.first { $0.id == turnID } ?? matches.first
+    }
+
+    /// Leagues without notifications only count for those who follow no team.
     private func isForMenuBar(_ match: Match) -> Bool {
-        teams.isEmpty || match.involves(followedIDs)
+        teams.isEmpty || isAnnounced(match)
+    }
+
+    private func nextTurn() {
+        let ids = menuBarMatches.map { $0.id }
+        guard ids.count > 1 else {
+            turnTask = nil
+            if turnID != nil { turnID = nil }
+            return
+        }
+        let current = ids.firstIndex { $0 == turnID }
+        // Stays put while the popover hangs from it.
+        let next = isPopoverOpen ? current ?? 0 : current.map { ($0 + 1) % ids.count } ?? 0
+        giveTurn(to: ids[next], seconds: 8)
+    }
+
+    /// Stays up longer than usual, as the user asked for it.
+    func showNextInMenuBar() {
+        let ids = menuBarMatches.map { $0.id }
+        guard ids.count > 1, let current = ids.firstIndex(where: { $0 == menuBarMatch?.id }) else { return }
+        giveTurn(to: ids[(current + 1) % ids.count], seconds: 20)
+    }
+
+    private func giveTurn(to id: String, seconds: UInt64) {
+        if turnID != id { turnID = id }
+        turnTask?.cancel()
+        turnTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.nextTurn()
+        }
     }
 
     /// Keeps the final score up for a while after the whistle.
@@ -379,6 +419,7 @@ final class Store: ObservableObject {
             saveLeagues()
             updateActivity()
         } else {
+            Notifier.requestPermission()
             leagues.append(FollowedLeague(slug: slug, name: LeagueGroup.leagueName(slug: slug) ?? slug))
             saveLeagues()
             refreshNow()
@@ -508,6 +549,7 @@ final class Store: ObservableObject {
 
         if isPopoverOpen { loadTablesIfNeeded() }
         updateActivity()
+        if turnTask == nil { nextTurn() }
         objectWillChange.send()
     }
 
@@ -656,10 +698,16 @@ final class Store: ObservableObject {
                 if match.link == nil { match.link = old.link }
             }
             guard old != match else { continue }
+            let hasScored = old.map { $0.totalGoals != match.totalGoals } ?? false
             if old?.phase == .live && match.phase == .finished { finishedAt[match.id] = Date() }
-            if let old = old, old.totalGoals != match.totalGoals { scoredAt[match.id] = Date() }
+            if hasScored { scoredAt[match.id] = Date() }
             announce(old: old, new: match)
             matches[match.id] = match
+            // A goal jumps the queue, and stays up a little longer. Not while the popover hangs from the score.
+            let queue = menuBarMatches
+            if hasScored, !isPopoverOpen, queue.count > 1, queue.contains(where: { $0.id == match.id }) {
+                giveTurn(to: match.id, seconds: 20)
+            }
         }
     }
 
