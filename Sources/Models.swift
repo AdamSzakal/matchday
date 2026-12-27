@@ -230,9 +230,17 @@ struct LeagueGroup: Identifiable {
             League(slug: "uefa.nations", name: "Nations League"),
             League(slug: "fifa.world", name: "World Cup")
         ]),
+        LeagueGroup(sport: .football, name: "Junior national teams", leagues: [
+            League(slug: "uefa.euro_u21", name: "U21 Euro"),
+            League(slug: "uefa.euro_u21_qual", name: "U21 Euro qualifying"),
+            League(slug: "uefa.euro.u19", name: "U19 Euro"),
+            League(slug: "fifa.world.u20", name: "U20 World Cup"),
+            League(slug: "fifa.world.u17", name: "U17 World Cup")
+        ]),
         LeagueGroup(sport: .hockey, name: "Ice hockey", leagues: [
             League(slug: SHL.leagueSlug, name: "SHL"),
-            League(slug: ESPN.nhlSlug, name: "NHL")
+            League(slug: ESPN.nhlSlug, name: "NHL"),
+            League(slug: WorldJuniors.leagueSlug, name: "World Juniors")
         ]),
         LeagueGroup(sport: .rugby, name: "Rugby union, Europe", leagues: [
             League(slug: "rugby/267979", name: "Prem Rugby (England)"),
