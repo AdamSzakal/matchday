@@ -75,11 +75,6 @@ struct Match: Hashable, Identifiable {
     /// Points in rugby.
     var totalGoals: Int { (home.score ?? 0) + (away.score ?? 0) }
 
-    /// Short form for the menu bar: "AIK 2–1 HAM".
-    var compactScore: String {
-        "\(home.team.abbreviation) \(home.score ?? 0)–\(away.score ?? 0) \(away.team.abbreviation)"
-    }
-
     /// Long form for notifications: "AIK 2–1 Hammarby".
     var fullScore: String {
         var text = "\(home.team.shortName) \(home.score ?? 0)–\(away.score ?? 0) \(away.team.shortName)"

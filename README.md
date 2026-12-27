@@ -16,10 +16,10 @@ Run the same script again after changing the code. Your teams and settings are k
 
 ## What it does
 
-- **Menu bar:** shows the live score and match clock in place of the icon. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
+- **Menu bar:** shows both teams' crests and the live score in place of the icon. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
 - **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team only. Click a match to open its page on ESPN, superettan.se or shl.se. Svenska Cupen matches have no page.
 - **Notifications:** kick-off, goals (tries in rugby) and full time. Each can be turned off in Settings.
-- **Several live games at once:** the team at the top of your list is shown first, followed by "+1" for the others.
+- **Several live games at once:** the team at the top of your list is the one in the menu bar. Open the app to see the others.
 
 ## Good to know
 

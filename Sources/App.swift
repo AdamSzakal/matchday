@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = NSHostingController(rootView: RootView(store: store))
 
         store.objectWillChange
+            .merge(with: CrestStore.shared.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateTitle() }
             .store(in: &cancellables)
@@ -72,11 +73,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateTitle() {
         guard let button = statusItem?.button else { return }
+        if let match = store.menuBarMatch {
+            button.image = nil
+            button.attributedTitle = scoreTitle(match, font: button.font ?? .menuBarFont(ofSize: 0))
+            button.setAccessibilityLabel("\(match.fullScore), \(match.statusText)")
+            return
+        }
+        if button.image !== icon {
+            button.image = icon
+            button.setAccessibilityLabel(nil)
+        }
         let title = store.menuBarTitle
-        let image = store.menuBarShowsScore ? nil : icon
-        if button.image !== image { button.image = image }
-        let text = title.isEmpty || image == nil ? title : " " + title
+        let text = title.isEmpty ? "" : " " + title
         if button.title != text { button.title = text }
+    }
+
+    /// Home crest, score, away crest.
+    private func scoreTitle(_ match: Match, font: NSFont) -> NSAttributedString {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        let title = NSMutableAttributedString(attributedString: crest(match.home.team, attributes, font))
+        let score = "  \(match.home.score ?? 0)–\(match.away.score ?? 0)  "
+        title.append(NSAttributedString(string: score, attributes: attributes))
+        title.append(crest(match.away.team, attributes, font))
+        return title
+    }
+
+    /// The team's abbreviation if it has no crest, or until the crest has loaded.
+    private func crest(
+        _ team: Team,
+        _ attributes: [NSAttributedString.Key: Any],
+        _ font: NSFont
+    ) -> NSAttributedString {
+        CrestStore.shared.load(team.logo)
+        guard let url = team.logo, let image = CrestStore.shared.images[url],
+              image.size.width > 0, image.size.height > 0 else {
+            return NSAttributedString(string: team.abbreviation, attributes: attributes)
+        }
+        let side: CGFloat = 16
+        let scale = side / max(image.size.width, image.size.height)
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        // Centered on the digits.
+        attachment.bounds = NSRect(x: 0, y: (font.capHeight - size.height) / 2, width: size.width, height: size.height)
+        return NSAttributedString(attachment: attachment)
     }
 
     @objc private func togglePopover(_ sender: Any?) {

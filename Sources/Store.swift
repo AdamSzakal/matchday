@@ -173,9 +173,9 @@ final class Store: ObservableObject {
         return leagueTeams.filter { $0.name.localizedStandardContains(text) }
     }
 
-    /// True while the menu bar shows a score, which then takes the icon's place.
-    var menuBarShowsScore: Bool {
-        menuBarMode != .iconOnly && (!liveMatches.isEmpty || justFinished != nil)
+    /// The match whose crests and score take the icon's place in the menu bar.
+    var menuBarMatch: Match? {
+        menuBarMode == .iconOnly ? nil : liveMatches.first ?? justFinished
     }
 
     /// Keeps the final score up for a while after the whistle.
@@ -187,21 +187,10 @@ final class Store: ObservableObject {
         }
     }
 
+    /// The next match, shown beside the icon on matchdays.
     var menuBarTitle: String {
-        guard menuBarMode != .iconOnly else { return "" }
-        let now = Date()
-
-        let live = liveMatches
-        if let first = live.first {
-            let more = live.count > 1 ? "  +\(live.count - 1)" : ""
-            return "\(first.compactScore)  \(first.statusText)\(more)"
-        }
-
-        if let match = justFinished {
-            return "\(match.compactScore)  \(match.statusText)"
-        }
-
         guard menuBarMode == .liveAndNext else { return "" }
+        let now = Date()
         let next = upcomingMatches.first { $0.phase == .upcoming && $0.timeConfirmed }
         guard let match = next else { return "" }
         let wait = match.kickoff.timeIntervalSince(now)
