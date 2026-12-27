@@ -46,6 +46,33 @@ enum SHL {
         return fresh
     }
 
+    /// The regular season's table.
+    static func table() async throws -> LeagueTable? {
+        let filter = try await get("sports-v2/season-series-game-types-filter", as: FilterDTO.self)
+        guard let series = filter.series.first(where: { $0.code == "SHL" }),
+              let regular = filter.gameType.first(where: { $0.code == "regular" }) else {
+            throw URLError(.cannotParseResponse)
+        }
+        for season in filter.season.sorted(by: { $0.code > $1.code }).prefix(2) {
+            let games = try await self.games(season: season, series: series, type: regular)
+            // No table before the first game has been played.
+            guard games.contains(where: { $0.state == "post-game" }),
+                  let id = games.lazy.compactMap({ $0.ssgtUuid }).first else { continue }
+            let path = "statistics-v2/stats-info/standings_standings?count=25&ssgtUuid=\(id)"
+            let rows = try await get(path, as: [TableDTO].self).first?.stats.compactMap { $0.value?.row } ?? []
+            guard !rows.isEmpty, let year = Int(season.code) else { continue }
+            return LeagueTable(
+                season: "\(year)-\((year + 1) % 100)",
+                columns: [
+                    LeagueTable.played, LeagueTable.won, LeagueTable.overtimeWon, LeagueTable.overtimeLost,
+                    LeagueTable.lost, LeagueTable.points
+                ],
+                groups: [LeagueTable.Group(name: "", rows: rows.sorted { $0.position < $1.position })]
+            )
+        }
+        return nil
+    }
+
     /// Every game of the season, or of the previous one until the new schedule is out.
     private static func games() async throws -> [GameDTO] {
         let filter = try await get("sports-v2/season-series-game-types-filter", as: FilterDTO.self)
@@ -54,14 +81,18 @@ enum SHL {
         }
         for season in filter.season.sorted(by: { $0.code > $1.code }).prefix(2) {
             var found: [GameDTO] = []
-            for type in filter.gameType {
-                let path = "sports-v2/game-schedule?seasonUuid=\(season.uuid)&seriesUuid=\(series.uuid)"
-                    + "&gameTypeUuid=\(type.uuid)&gamePlace=all&played=all"
-                found += try await get(path, as: ScheduleDTO.self).gameInfo.compactMap { $0.value }
-            }
+            for type in filter.gameType { found += try await games(season: season, series: series, type: type) }
             if !found.isEmpty { return found }
         }
         return []
+    }
+
+    private static func games(
+        season: FilterDTO.Item, series: FilterDTO.Item, type: FilterDTO.Item
+    ) async throws -> [GameDTO] {
+        let path = "sports-v2/game-schedule?seasonUuid=\(season.uuid)&seriesUuid=\(series.uuid)"
+            + "&gameTypeUuid=\(type.uuid)&gamePlace=all&played=all"
+        return try await get(path, as: ScheduleDTO.self).gameInfo.compactMap { $0.value }
     }
 
     private static func fetch(_ path: String) async throws -> Data {
@@ -89,6 +120,41 @@ enum SHL {
         let series: [Item]
         let season: [Item]
         let gameType: [Item]
+    }
+
+    private struct TableDTO: Decodable {
+        struct Entry: Decodable {
+            struct Info: Decodable {
+                struct Names: Decodable {
+                    let short: String?
+                    let long: String?
+                }
+                let teamCode: String
+                let teamNames: Names?
+                let teamMedia: String?
+            }
+
+            let rank, played, won, overtimeWon, overtimeLost, lost, points: Int
+            let info: Info
+
+            private enum CodingKeys: String, CodingKey {
+                case rank = "Rank", played = "GP", won = "W", overtimeWon = "OTW"
+                case overtimeLost = "OTL", lost = "L", points = "Points", info
+            }
+
+            var row: LeagueTable.Row {
+                let name = info.teamNames?.long ?? info.teamCode
+                return LeagueTable.Row(
+                    position: rank,
+                    team: Team(
+                        id: SHL.idPrefix + info.teamCode, name: name, shortName: info.teamNames?.short ?? name,
+                        abbreviation: info.teamCode, logo: info.teamMedia.flatMap { URL(string: $0) }
+                    ),
+                    values: [played, won, overtimeWon, overtimeLost, lost, points].map(String.init)
+                )
+            }
+        }
+        let stats: [Lossy<Entry>]
     }
 
     private struct ScheduleDTO: Decodable { let gameInfo: [Lossy<GameDTO>] }

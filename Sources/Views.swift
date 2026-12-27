@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 
 // All view state lives in Store. That avoids @State, which is a macro from
 // Xcode 27 on and may not build with only the Command Line Tools installed.
@@ -45,10 +46,13 @@ struct RootView: View {
             }
         case .results:
             VStack(spacing: 0) {
-                MatchFilterMenu(store: store)
-                ResultsView(store: store)
+                MatchFilterMenu(store: store, offersTables: true)
+                if store.showsTables {
+                    TablesView(store: store)
+                } else {
+                    ResultsView(store: store)
+                }
             }
-        case .teams: TeamsView(store: store)
         case .settings: SettingsView(store: store)
         }
     }
@@ -157,32 +161,46 @@ struct FooterView: View {
 
 struct MatchFilterMenu: View {
     @ObservedObject var store: Store
+    var offersTables = false
 
     var body: some View {
-        if store.teams.count + store.leagues.count > 1 {
-            HStack {
-                Picker("Show", selection: $store.filter) {
-                    Text(store.leagues.isEmpty ? "All teams" : "All teams and leagues").tag(MatchFilter.all)
-                    Divider()
-                    ForEach(store.teams) { team in
-                        Text(team.name).tag(MatchFilter.team(team.id))
-                    }
-                    if !store.leagues.isEmpty {
-                        Divider()
-                        ForEach(store.leagues) { league in
-                            Text(league.name).tag(MatchFilter.league(league.slug))
-                        }
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
+        let hasChoice = store.teams.count + store.leagues.count > 1
+        if hasChoice || (offersTables && !store.followsNothing) {
+            HStack(spacing: 8) {
+                if hasChoice { menu }
                 Spacer(minLength: 0)
+                if offersTables {
+                    Picker("Results as", selection: $store.showsTables) {
+                        Text("Matches").tag(false)
+                        Text("Table").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
 
             Divider()
         }
+    }
+
+    private var menu: some View {
+        Picker("Show", selection: $store.filter) {
+            Text(store.leagues.isEmpty ? "All teams" : "Everything").tag(MatchFilter.all)
+            Divider()
+            ForEach(store.teams) { team in
+                Text(team.name).tag(MatchFilter.team(team.id))
+            }
+            if !store.leagues.isEmpty {
+                Divider()
+                ForEach(store.leagues) { league in
+                    Text(league.name).tag(MatchFilter.league(league.slug))
+                }
+            }
+        }
+        .labelsHidden()
     }
 }
 
@@ -238,7 +256,10 @@ struct NoTeams: View {
     var body: some View {
         VStack(spacing: 12) {
             Text("You don't follow any teams or leagues").foregroundColor(.secondary)
-            Button("Choose") { store.page = .teams }
+            Button("Choose") {
+                store.isAdding = true
+                store.page = .settings
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -263,6 +284,99 @@ struct NoMatches: View {
                 .foregroundColor(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+struct TablesView: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        let tables = store.shownTables
+
+        if store.followsNothing {
+            NoTeams(store: store)
+        } else if !tables.isEmpty {
+            ScrollView {
+                LazyVStack(spacing: Layout.spacing) {
+                    ForEach(tables, id: \.slug) { item in
+                        ForEach(item.table.groups, id: \.self) { group in
+                            TableCard(store: store, league: store.leagueName(slug: item.slug), table: item.table, group: group)
+                        }
+                    }
+                }
+                .pageLayout()
+            }
+        } else if store.isLoadingTables {
+            TableCard(store: store, league: "League name", table: .placeholder, group: LeagueTable.placeholder.groups[0])
+                .pageLayout()
+                .skeleton()
+        } else {
+            Text(store.hasFailedTables ? "Couldn't load the table" : "No table for this season")
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct TableCard: View {
+    @ObservedObject var store: Store
+    let league: String
+    let table: LeagueTable
+    let group: LeagueTable.Group
+
+    var body: some View {
+        Card(title: group.name.isEmpty ? league : "\(league), \(group.name)", detail: table.season) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    Spacer()
+                    ForEach(table.columns, id: \.self) { column in
+                        Text(column.title)
+                            .frame(width: column.width, alignment: .trailing)
+                            .help(column.meaning)
+                            .accessibilityLabel(column.meaning)
+                    }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, Layout.inset)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+
+                ForEach(group.rows, id: \.self) { row in
+                    TableRow(columns: table.columns, row: row, isFollowed: store.isFollowing(row.team))
+                }
+            }
+            .padding(.bottom, 4)
+        }
+    }
+}
+
+struct TableRow: View {
+    let columns: [LeagueTable.Column]
+    let row: LeagueTable.Row
+    let isFollowed: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(String(row.position))
+                .foregroundColor(.secondary)
+                .frame(width: 22, alignment: .leading)
+            Crest(url: row.team.logo)
+                .padding(.trailing, 6)
+            Text(row.team.shortName)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(columns.indices, id: \.self) { index in
+                Text(index < row.values.count ? row.values[index] : "")
+                    .fontWeight(index == columns.count - 1 ? .semibold : nil)
+                    .frame(width: columns[index].width, alignment: .trailing)
+            }
+        }
+        .font(.callout.monospacedDigit().weight(isFollowed ? .semibold : .regular))
+        .lineLimit(1)
+        .padding(.horizontal, Layout.inset)
+        .padding(.vertical, 3)
+        .background(Color.accentColor.opacity(isFollowed ? 0.2 : 0))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -343,10 +457,7 @@ struct LeagueFold: View {
                     Text(league.name).lineLimit(1)
                     Spacer()
                     Text(count).foregroundColor(.secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.secondary)
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    Chevron(isOpen: isOpen)
                 }
                 .font(.callout)
                 .padding(.horizontal, Layout.inset)
@@ -542,8 +653,8 @@ struct Crest: View {
 
     var body: some View {
         Group {
-            if let url = url, let image = crests.images[url] {
-                Image(nsImage: image).resizable().scaledToFit()
+            if let image = crests.icon(url, side: 18) {
+                Image(nsImage: image)
             } else {
                 Circle().fill(Color.secondary.opacity(0.15))
             }
@@ -554,58 +665,161 @@ struct Crest: View {
     }
 }
 
-/// AsyncImage can't show SHL's crests, which are SVG. NSImage can.
+/// Loads and scales crests. AsyncImage can't show SHL's, which are SVG.
 @MainActor
 final class CrestStore: ObservableObject {
     static let shared = CrestStore()
 
-    @Published private(set) var images: [URL: NSImage] = [:]
+    /// In the size they were loaded, often 500 pixels.
+    @Published private var images: [URL: NSImage] = [:]
+    private var icons: [String: NSImage] = [:]
+    private var mainColors: [URL: NSColor?] = [:]
     private var loading = Set<URL>()
 
     func load(_ url: URL?) {
         guard let url = url, images[url] == nil, loading.insert(url).inserted else { return }
         Task {
-            if let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) {
+            if let (data, _) = try? await URLSession.shared.data(from: url), let image = await Self.image(from: data) {
                 images[url] = image
             }
             loading.remove(url)
         }
     }
 
+    /// The crest scaled to fit a square, or nil until it has loaded. It has a version for each kind of screen,
+    /// because macOS 12 makes large images jagged when it shrinks them itself.
+    func icon(_ url: URL?, side: CGFloat) -> NSImage? {
+        guard let url = url, let image = images[url] else { return nil }
+        let key = "\(side) \(url)"
+        if let icon = icons[key] { return icon }
+        let icon = Self.scaled(image, side: side)
+        icons[key] = icon
+        return icon
+    }
+
+    /// The crest in solid white or black, scaled like `icon`.
+    func mark(_ url: URL?, side: CGFloat, isWhite: Bool) -> NSImage? {
+        guard let url = url, let image = images[url] else { return nil }
+        let key = "\(isWhite ? "white" : "black") \(side) \(url)"
+        if let mark = icons[key] { return mark }
+        guard let mark = LogoPixels(image)?.mark(isWhite: isWhite) else { return nil }
+        let icon = Self.scaled(mark, side: side)
+        icons[key] = icon
+        return icon
+    }
+
+    func mainColor(_ url: URL?) -> NSColor? {
+        guard let url = url, let image = images[url] else { return nil }
+        if let known = mainColors[url] { return known }
+        let color = LogoPixels(image)?.mainColor
+        mainColors[url] = .some(color)
+        return color
+    }
+
+    private static func scaled(_ image: NSImage, side: CGFloat) -> NSImage {
+        let scale = side / max(image.size.width, image.size.height)
+        let icon = NSImage(size: NSSize(width: image.size.width * scale, height: image.size.height * scale))
+        // Halved step by step, so that every pixel of the original counts.
+        var source = image
+        for density in [8, 4, 2, 1] as [CGFloat] {
+            guard let bitmap = Self.bitmap(width: icon.size.width * density, height: icon.size.height * density, draw: {
+                source.draw(in: $0)
+            }) else { return image }
+            source = NSImage(size: bitmap.size)
+            source.addRepresentation(bitmap)
+            if density <= 2, let version = bitmap.copy() as? NSBitmapImageRep {
+                version.size = icon.size
+                icon.addRepresentation(version)
+            }
+        }
+        return icon
+    }
+
+    static func bitmap(width: CGFloat, height: CGFloat, draw: (NSRect) -> Void) -> NSBitmapImageRep? {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: max(1, Int(width.rounded())), pixelsHigh: max(1, Int(height.rounded())),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        draw(NSRect(origin: .zero, size: bitmap.size))
+        return bitmap
+    }
+
+    /// macOS 12 can't read SVG images, but its web view can.
+    private static func image(from data: Data) async -> NSImage? {
+        if let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 { return image }
+        guard String(decoding: data.prefix(1000), as: UTF8.self).contains("<svg") else { return nil }
+        return await SVGRenderer().image(from: data)
+    }
+
     /// The teams' crests side by side as a square PNG, or nil if none has loaded.
     func notificationImage(for teams: [Team]) -> Data? {
         let crests = teams.compactMap { $0.logo.flatMap { images[$0] } }.filter { $0.size.width > 0 && $0.size.height > 0 }
         let side: CGFloat = 256
-        guard !crests.isEmpty, let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(side), pixelsHigh: Int(side), bitsPerSample: 8,
-            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-            bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return nil }
+        guard !crests.isEmpty else { return nil }
+        let bitmap = Self.bitmap(width: side, height: side) { square in
+            // White, as dark crests would disappear on a dark banner.
+            NSColor.white.setFill()
+            square.fill()
 
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        // White, as dark crests would disappear on a dark banner.
-        NSColor.white.setFill()
-        NSRect(x: 0, y: 0, width: side, height: side).fill()
-
-        let margin: CGFloat = 12
-        let slot = (side - margin) / CGFloat(crests.count) - margin
-        for (index, crest) in crests.enumerated() {
-            let scale = min(slot / crest.size.width, (side - 2 * margin) / crest.size.height)
-            let size = NSSize(width: crest.size.width * scale, height: crest.size.height * scale)
-            let center = margin + slot / 2 + CGFloat(index) * (slot + margin)
-            crest.draw(in: NSRect(
-                x: center - size.width / 2, y: (side - size.height) / 2, width: size.width, height: size.height
-            ))
+            let margin: CGFloat = 12
+            let slot = (side - margin) / CGFloat(crests.count) - margin
+            for (index, crest) in crests.enumerated() {
+                let scale = min(slot / crest.size.width, (side - 2 * margin) / crest.size.height)
+                let size = NSSize(width: crest.size.width * scale, height: crest.size.height * scale)
+                let center = margin + slot / 2 + CGFloat(index) * (slot + margin)
+                crest.draw(in: NSRect(
+                    x: center - size.width / 2, y: (side - size.height) / 2, width: size.width, height: size.height
+                ))
+            }
         }
-        return bitmap.representation(using: .png, properties: [:])
+        return bitmap?.representation(using: .png, properties: [:])
     }
 }
 
-// MARK: - Teams
+/// Draws an SVG image with an off-screen web view.
+@MainActor
+final class SVGRenderer: NSObject, WKNavigationDelegate {
+    private let side: CGFloat = 256
+    private var loaded: CheckedContinuation<Bool, Never>?
 
-struct TeamsView: View {
+    func image(from svg: Data) async -> NSImage? {
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: side, height: side))
+        // There is no public way to get a transparent background.
+        view.setValue(false, forKey: "drawsBackground")
+        view.navigationDelegate = self
+        let page = """
+            <body style="margin:0"><img style="width:100vw;height:100vh;object-fit:contain" \
+            src="data:image/svg+xml;base64,\(svg.base64EncodedString())">
+            """
+        let isLoaded = await withCheckedContinuation { continuation in
+            loaded = continuation
+            view.loadHTMLString(page, baseURL: nil)
+        }
+        guard isLoaded else { return nil }
+        return try? await view.takeSnapshot(configuration: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(true) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(false)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(false) }
+
+    private func finish(_ success: Bool) {
+        loaded?.resume(returning: success)
+        loaded = nil
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsView: View {
     @ObservedObject var store: Store
 
     var body: some View {
@@ -633,21 +847,92 @@ struct TeamsView: View {
                     }
                 }
 
-                Card(title: "Add teams or a league") {
-                    VStack(spacing: 0) {
-                        leaguePicker
-                        Divider()
-                        WholeLeagueRow(store: store)
-                            .padding(.vertical, 4)
-                        Divider().padding(.horizontal, Layout.inset)
-                        leagueList
-                            .padding(.vertical, 4)
+                addCard
+
+                Card(title: "Menu bar shows") {
+                    Picker("Menu bar shows", selection: $store.menuBarMode) {
+                        ForEach(MenuBarMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
                     }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .padding(Layout.inset)
+                }
+
+                if store.menuBarMode != .iconOnly {
+                    Card(title: "Score in the menu bar") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("Score in the menu bar", selection: $store.scoreLayout) {
+                                ForEach(ScoreLayout.allCases) { layout in
+                                    Text(layout.rawValue).tag(layout)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            if let match = store.menuBarMatch ?? store.finishedMatches.first {
+                                ScoreExample(match: match, layout: store.scoreLayout)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .padding(Layout.inset)
+                    }
+                }
+
+                Card(title: "Notify me about") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
+                        Toggle("Goals and tries", isOn: $store.notifyGoals)
+                        Toggle("Full time", isOn: $store.notifyFullTime)
+                    }
+                    .padding(Layout.inset)
+                }
+
+                Card(title: "General") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Open at login", isOn: $store.launchAtLogin)
+                        Divider()
+                        VersionRow()
+                    }
+                    .padding(Layout.inset)
                 }
             }
             .pageLayout()
         }
-        .onAppear { store.loadLeagueIfNeeded() }
+    }
+
+    /// Folded until needed, as its list of teams is longer than the rest of the page.
+    private var addCard: some View {
+        Card(title: "") {
+            VStack(spacing: 0) {
+                Button {
+                    store.isAdding.toggle()
+                } label: {
+                    HStack {
+                        Text("Add teams or a league")
+                        Spacer()
+                        Chevron(isOpen: store.isAdding)
+                    }
+                    .padding(.horizontal, Layout.inset)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(RowButtonStyle())
+                .accessibilityValue(store.isAdding ? "Open" : "Closed")
+
+                if store.isAdding {
+                    Divider()
+                    leaguePicker
+                    Divider()
+                    WholeLeagueRow(store: store)
+                        .padding(.vertical, 4)
+                    Divider().padding(.horizontal, Layout.inset)
+                    leagueList
+                        .padding(.vertical, 4)
+                        .onAppear { store.loadLeagueIfNeeded() }
+                }
+            }
+        }
     }
 
     private var leaguePicker: some View {
@@ -822,51 +1107,33 @@ struct LeagueTeamRow: View {
     }
 }
 
-// MARK: - Settings
-
-struct SettingsView: View {
-    @ObservedObject var store: Store
+/// Shows the chosen layout with one of the user's own matches.
+struct ScoreExample: View {
+    @ObservedObject private var crests = CrestStore.shared
+    let match: Match
+    let layout: ScoreLayout
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Layout.spacing) {
-                Card(title: "Menu bar shows") {
-                    Picker("Menu bar shows", selection: $store.menuBarMode) {
-                        ForEach(MenuBarMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                    .padding(Layout.inset)
-                }
-
-                Card(title: "Notify me about") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
-                        Toggle("Goals and tries", isOn: $store.notifyGoals)
-                        Toggle("Full time", isOn: $store.notifyFullTime)
-                    }
-                    .padding(Layout.inset)
-                }
-
-                Card(title: "General") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Open at login", isOn: $store.launchAtLogin)
-                        Divider()
-                        VersionRow()
-                    }
-                    .padding(Layout.inset)
-                }
-            }
-            .pageLayout()
-        }
+        Image(nsImage: ScoreBug.image(match, layout: layout))
+            .accessibilityLabel("Example: \(match.fullScore)")
     }
 }
 
 // MARK: - Shared
 
-/// A titled box around one section of a page.
+/// Points down when the rows below it are showing.
+struct Chevron: View {
+    let isOpen: Bool
+
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(.secondary)
+            .rotationEffect(.degrees(isOpen ? 90 : 0))
+    }
+}
+
+/// A box around one section of a page, with a title unless that is empty.
 struct Card<Content: View>: View {
     let title: String
     var detail = ""
@@ -875,16 +1142,18 @@ struct Card<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Text(detail).font(.caption)
+            if !title.isEmpty {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Text(detail).font(.caption)
+                }
+                .lineLimit(1)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, Layout.inset)
             }
-            .lineLimit(1)
-            .foregroundColor(.secondary)
-            .padding(.horizontal, Layout.inset)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipShape(shape)
@@ -989,4 +1258,13 @@ private extension Match {
             home: Side(team: team), away: Side(team: team), phase: .upcoming, statusText: "", goals: [], link: nil
         )
     }()
+}
+
+private extension LeagueTable {
+    static let placeholder = LeagueTable(
+        season: "2026-27", columns: standardColumns,
+        groups: [Group(name: "", rows: (1...12).map {
+            Row(position: $0, team: Match.placeholder.home.team, values: ["10", "10", "10", "10", "+10", "10"])
+        })]
+    )
 }

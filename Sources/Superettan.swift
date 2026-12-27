@@ -80,6 +80,38 @@ enum Superettan {
         return data.matches
     }
 
+    static func table() async throws -> LeagueTable? {
+        // Last season's until the new one has started.
+        for year in [currentYear, currentYear - 1] {
+            let data = try await get("""
+                query($year: Int!) {
+                  standingsForLeague(configLeagueName: "superettan", configSeasonStartYear: $year) {
+                    standings { position teamName teamAbbrv logoImageUrl stats { name value } }
+                  }
+                }
+                """, ["year": year], as: TableDTO.self)
+            let entries = data.standingsForLeague?.standings?.compactMap { $0.value } ?? []
+            guard entries.contains(where: { $0.stat("gp") != "0" }) else { continue }
+            let rows = entries.map { entry in
+                LeagueTable.Row(
+                    position: entry.position,
+                    team: team(
+                        name: entry.teamName, code: entry.teamAbbrv, logo: entry.logoImageUrl.flatMap { URL(string: $0) }
+                    ),
+                    values: [
+                        entry.stat("gp"), entry.stat("w"), entry.stat("t"), entry.stat("l"),
+                        Int(entry.stat("d")).map(LeagueTable.signed) ?? "–", entry.stat("pts")
+                    ]
+                )
+            }
+            return LeagueTable(
+                season: String(year), columns: LeagueTable.standardColumns,
+                groups: [LeagueTable.Group(name: "", rows: rows.sorted { $0.position < $1.position })]
+            )
+        }
+        return nil
+    }
+
     /// Current score, minute and goals for one match.
     static func refresh(_ match: Match) async throws -> Match? {
         guard let id = Int(match.id.dropFirst(idPrefix.count)), let season = match.season else { return nil }
@@ -156,6 +188,24 @@ enum Superettan {
     }
 
     private struct MatchListDTO: Decodable { let matches: [Lossy<MatchDTO>]? }
+
+    private struct TableDTO: Decodable {
+        struct Standings: Decodable { let standings: [Lossy<Entry>]? }
+        struct Entry: Decodable {
+            struct Stat: Decodable {
+                let name: String
+                let value: String
+            }
+            let position: Int
+            let teamName: String
+            let teamAbbrv: String
+            let logoImageUrl: String?
+            let stats: [Stat]
+
+            func stat(_ name: String) -> String { stats.first { $0.name == name }?.value ?? "–" }
+        }
+        let standingsForLeague: Standings?
+    }
 
     private struct ScheduleDTO: Decodable {
         let previous, current, next: MatchListDTO?

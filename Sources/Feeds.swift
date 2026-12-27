@@ -6,6 +6,7 @@ enum Feeds {
         switch slug {
         case Superettan.leagueSlug: return try await Superettan.teams()
         case SHL.leagueSlug: return try await SHL.teams()
+        case _ where WorldRugby.covers(leagueSlug: slug): return try await WorldRugby.teams(in: slug)
         default: return try await ESPN.teams(in: slug)
         }
     }
@@ -19,6 +20,10 @@ enum Feeds {
         let shlTeams = Set(ids.filter { SHL.covers(teamID: $0) })
         if !shlTeams.isEmpty || leagues.contains(SHL.leagueSlug) { requests.append { try await SHL.schedule() } }
         others.removeAll { shlTeams.contains($0) }
+        // ESPN has the nations' other matches, so they stay in the list.
+        let nations = ids.contains { WorldRugby.covers(teamID: $0) }
+        let worldRugby = [WorldRugby.championshipSlug, WorldRugby.cupSlug].filter { nations || leagues.contains($0) }
+        if !worldRugby.isEmpty { requests.append { try await WorldRugby.schedule(slugs: Set(worldRugby)) } }
         for code in ESPN.RugbyCode.allCases {
             let teams = Set(ids.filter { $0.hasPrefix(code.idPrefix) })
             if !teams.isEmpty { requests.append { try await ESPN.rugbySchedule(code, teamIDs: teams) } }
@@ -31,7 +36,7 @@ enum Feeds {
                 requests.append { try await Superettan.schedule(code: code) }
             }
         }
-        for slug in leagues where slug != SHL.leagueSlug {
+        for slug in leagues where slug != SHL.leagueSlug && !WorldRugby.covers(leagueSlug: slug) {
             requests.append {
                 slug == Superettan.leagueSlug
                     ? try await Superettan.leagueSchedule() : try await ESPN.leagueSchedule(slug)
@@ -40,19 +45,35 @@ enum Feeds {
         return requests
     }
 
+    /// The league's table, or nil if it has none, like a cup.
+    static func table(leagueSlug slug: String) async throws -> LeagueTable? {
+        switch slug {
+        case SHL.leagueSlug: return try await SHL.table()
+        case Superettan.leagueSlug: return try await Superettan.table()
+        case _ where Superettan.covers(leagueSlug: slug): return nil
+        case _ where WorldRugby.covers(leagueSlug: slug): return try await WorldRugby.table(slug: slug)
+        default: return try await ESPN.table(league: slug)
+        }
+    }
+
     /// True if live scores are fetched per match. ESPN gives a whole league's day at once instead.
     static func refreshesByMatch(leagueSlug: String) -> Bool {
         leagueSlug == SHL.leagueSlug || Superettan.covers(leagueSlug: leagueSlug)
+            || WorldRugby.covers(leagueSlug: leagueSlug)
     }
 
     /// Current score, clock and goals, or nil if the feed has nothing on the match yet.
     static func refresh(_ match: Match, withGoals: Bool) async throws -> Match? {
-        match.leagueSlug == SHL.leagueSlug
-            ? try await SHL.refresh(match, withGoals: withGoals) : try await Superettan.refresh(match)
+        switch match.leagueSlug {
+        case SHL.leagueSlug: return try await SHL.refresh(match, withGoals: withGoals)
+        case _ where WorldRugby.covers(leagueSlug: match.leagueSlug): return try await WorldRugby.refresh(match)
+        default: return try await Superettan.refresh(match)
+        }
     }
 
     static func sport(leagueSlug: String) -> Sport {
         if leagueSlug == ESPN.nhlSlug || leagueSlug == SHL.leagueSlug { return .hockey }
-        return ESPN.RugbyCode(leagueSlug: leagueSlug) == nil ? .football : .rugby
+        let isRugby = ESPN.RugbyCode(leagueSlug: leagueSlug) != nil || WorldRugby.covers(leagueSlug: leagueSlug)
+        return isRugby ? .rugby : .football
     }
 }

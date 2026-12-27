@@ -5,7 +5,6 @@ import Foundation
 enum Page: String, CaseIterable, Identifiable {
     case matches = "Matches"
     case results = "Results"
-    case teams = "Teams"
     case settings = "Settings"
     var id: String { rawValue }
 }
@@ -38,11 +37,24 @@ struct DayGroup: Identifiable {
 final class Store: ObservableObject {
     // MARK: Published state
 
-    @Published var page: Page = .matches
+    @Published var page: Page = .matches {
+        didSet { loadTablesIfNeeded() }
+    }
+    /// The Settings page is open for adding teams and leagues.
+    @Published var isAdding = false
     @Published private(set) var teams: [Team]
     @Published private(set) var matches: [String: Match] = [:]
     @Published private(set) var leagues: [FollowedLeague]
-    @Published var filter: MatchFilter = .all
+    @Published var filter: MatchFilter = .all {
+        didSet { loadTablesIfNeeded() }
+    }
+    /// The Results page shows league tables instead of matches.
+    @Published var showsTables = false {
+        didSet { loadTablesIfNeeded() }
+    }
+    @Published private var tables: [String: LeagueTable] = [:]
+    @Published private var loadingTables = Set<String>()
+    @Published private var failedTables = Set<String>()
     /// Groups of league matches that the user has opened or closed.
     @Published private var flippedGroups = Set<String>()
     @Published private(set) var isLoading = false
@@ -78,6 +90,9 @@ final class Store: ObservableObject {
     @Published var menuBarMode: MenuBarMode {
         didSet { defaults.set(menuBarMode.rawValue, forKey: Key.menuBar) }
     }
+    @Published var scoreLayout: ScoreLayout {
+        didSet { defaults.set(scoreLayout.rawValue, forKey: Key.scoreLayout) }
+    }
     @Published var notifyKickoff: Bool {
         didSet { defaults.set(notifyKickoff, forKey: Key.kickoff) }
     }
@@ -98,6 +113,7 @@ final class Store: ObservableObject {
         static let league = "league"
         static let leagues = "leagues"
         static let menuBar = "menuBarMode"
+        static let scoreLayout = "scoreLayout"
         static let kickoff = "notifyKickoff"
         static let goals = "notifyGoals"
         static let fullTime = "notifyFullTime"
@@ -112,6 +128,7 @@ final class Store: ObservableObject {
     private var nextScheduleAt = Date.distantPast
     private var lastScheduleAt = Date.distantPast
     private var nextQuietPollAt = Date.distantPast
+    private var tableLoadedAt: [String: Date] = [:]
     private var finishedAt: [String: Date] = [:]
     private var scoredAt: [String: Date] = [:]
     private var announced = Set<String>()
@@ -137,6 +154,7 @@ final class Store: ObservableObject {
             .flatMap { try? JSONDecoder().decode([FollowedLeague].self, from: $0) } ?? []
         leagueSlug = stored.string(forKey: Key.league) ?? "swe.1"
         menuBarMode = MenuBarMode(rawValue: stored.string(forKey: Key.menuBar) ?? "") ?? .liveAndNext
+        scoreLayout = ScoreLayout(rawValue: stored.string(forKey: Key.scoreLayout) ?? "") ?? .names
         notifyKickoff = stored.bool(forKey: Key.kickoff)
         notifyGoals = stored.bool(forKey: Key.goals)
         notifyFullTime = stored.bool(forKey: Key.fullTime)
@@ -191,6 +209,64 @@ final class Store: ObservableObject {
         let own = Set(ownMatches(list).map { $0.id })
         let others = Dictionary(grouping: list.filter { !own.contains($0.id) }) { $0.leagueSlug }
         return leagues.compactMap { league in others[league.slug].map { (league, $0) } }
+    }
+
+    // MARK: League tables
+
+    /// The leagues whose tables fit the filter: followed ones first, then those that followed teams play in.
+    private var tableLeagues: [String] {
+        let ids: Set<String>
+        var slugs: [String] = []
+        switch filter {
+        case .league(let slug): return [slug]
+        case .team(let id): ids = [id]
+        case .all:
+            ids = followedIDs
+            slugs = leagues.map { $0.slug }
+        }
+        let counts = Dictionary(grouping: matches.values.filter { $0.involves(ids) }) { $0.leagueSlug }.mapValues { $0.count }
+        let others = counts.keys.filter { !slugs.contains($0) }
+        return slugs + others.sorted { (-(counts[$0] ?? 0), $0) < (-(counts[$1] ?? 0), $1) }
+    }
+
+    /// Tables to show. Of a league that isn't followed, only the groups with a followed team.
+    var shownTables: [(slug: String, table: LeagueTable)] {
+        var ids = followedIDs
+        if case .team(let id) = filter { ids = [id] }
+        return tableLeagues.compactMap { slug in
+            guard let table = tables[slug] else { return nil }
+            if filter == .league(slug) || (filter == .all && isFollowing(league: slug)) { return (slug, table) }
+            let groups = table.groups.filter { $0.rows.contains { ids.contains($0.team.id) } }
+            guard !groups.isEmpty else { return nil }
+            return (slug, LeagueTable(season: table.season, columns: table.columns, groups: groups))
+        }
+    }
+
+    var isLoadingTables: Bool { !loadingTables.isDisjoint(with: tableLeagues) || !hasLoaded }
+    var hasFailedTables: Bool { !failedTables.isDisjoint(with: tableLeagues) }
+
+    func leagueName(slug: String) -> String {
+        LeagueGroup.leagueName(slug: slug) ?? matches.values.first { $0.leagueSlug == slug }?.leagueName ?? ""
+    }
+
+    /// Tables are kept for ten minutes.
+    private func loadTablesIfNeeded() {
+        guard showsTables, page == .results else { return }
+        let now = Date()
+        for slug in tableLeagues where !loadingTables.contains(slug) {
+            guard now.timeIntervalSince(tableLoadedAt[slug] ?? .distantPast) > 10 * minute else { continue }
+            loadingTables.insert(slug)
+            Task {
+                do {
+                    tables[slug] = try await Feeds.table(leagueSlug: slug)
+                    failedTables.remove(slug)
+                } catch {
+                    failedTables.insert(slug)
+                }
+                tableLoadedAt[slug] = Date()
+                loadingTables.remove(slug)
+            }
+        }
     }
 
     func isOpen(group: String, byDefault: Bool) -> Bool { flippedGroups.contains(group) != byDefault }
@@ -396,6 +472,7 @@ final class Store: ObservableObject {
     /// Reloads fixtures and scores right away.
     func refreshNow() {
         nextScheduleAt = .distantPast
+        tableLoadedAt = [:]
         Task { await self.tick() }
     }
 
@@ -429,6 +506,7 @@ final class Store: ObservableObject {
             await refreshScores(alsoChecking: alsoCheck)
         } while Date() >= nextScheduleAt
 
+        if isPopoverOpen { loadTablesIfNeeded() }
         updateActivity()
         objectWillChange.send()
     }

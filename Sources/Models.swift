@@ -6,6 +6,8 @@ struct Team: Codable, Hashable, Identifiable {
     var shortName: String
     var abbreviation: String
     var logo: URL?
+    /// As hex, the main one first. Only ESPN has them.
+    var colors: [String]? = nil
 
     /// Followed from the first launch, until the user changes the list.
     static let defaults = [
@@ -93,6 +95,47 @@ struct League: Hashable, Identifiable {
     let slug: String
     let name: String
     var id: String { slug }
+}
+
+/// The standings of a league, in several groups for some.
+struct LeagueTable: Hashable {
+    struct Column: Hashable {
+        let title: String
+        let meaning: String
+        var width: CGFloat = 22
+    }
+
+    struct Row: Hashable {
+        let position: Int
+        let team: Team
+        /// One for each column.
+        let values: [String]
+    }
+
+    struct Group: Hashable {
+        /// Empty if it is the only one.
+        let name: String
+        let rows: [Row]
+    }
+
+    /// "2026-27"
+    let season: String
+    let columns: [Column]
+    let groups: [Group]
+
+    static let played = Column(title: "P", meaning: "Played")
+    static let won = Column(title: "W", meaning: "Won")
+    static let drawn = Column(title: "D", meaning: "Drawn")
+    static let lost = Column(title: "L", meaning: "Lost")
+    static let overtimeWon = Column(title: "OTW", meaning: "Won in overtime or shootout", width: 28)
+    static let overtimeLost = Column(title: "OTL", meaning: "Lost in overtime or shootout", width: 28)
+    static let difference = Column(title: "+/–", meaning: "Goal or point difference", width: 38)
+    static let points = Column(title: "Pts", meaning: "Points", width: 28)
+
+    /// For football and rugby.
+    static let standardColumns = [played, won, drawn, lost, difference, points]
+
+    static func signed(_ number: Int) -> String { number > 0 ? "+\(number)" : String(number) }
 }
 
 /// A league the user follows as a whole.
@@ -190,6 +233,8 @@ struct LeagueGroup: Identifiable {
         ]),
         LeagueGroup(sport: .rugby, name: "Rugby union, national teams", leagues: [
             League(slug: "rugby/180659", name: "Six Nations"),
+            League(slug: WorldRugby.championshipSlug, name: "Nations Championship"),
+            League(slug: WorldRugby.cupSlug, name: "Nations Cup"),
             League(slug: "rugby/244293", name: "Rugby Championship"),
             League(slug: "rugby/164205", name: "Rugby World Cup"),
             League(slug: "rugby/289234", name: "Test matches"),

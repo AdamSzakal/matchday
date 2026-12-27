@@ -75,4 +75,4 @@ rm -rf "${DEST:?}/$NAME.app"
 cp -R "$APP" "$DEST/"
 open "$DEST/$NAME.app"
 
-echo "Done. Look for the football in your menu bar. Installed in $DEST."
+echo "Done. Look for the sports court in your menu bar. Installed in $DEST."

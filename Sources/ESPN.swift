@@ -4,6 +4,7 @@ import Foundation
 /// feed is undocumented, so every field that isn't essential is optional.
 enum ESPN {
     private static let base = "https://site.api.espn.com/apis/site/v2/sports/"
+    private static let tableBase = "https://site.api.espn.com/apis/v2/sports/"
 
     static let nhlSlug = "nhl"
     /// ESPN numbers teams per sport, so other sports' IDs would clash with football ones.
@@ -105,6 +106,21 @@ enum ESPN {
             .filter { $0.involves(teamIDs) }
     }
 
+    /// The latest season that has started.
+    static func table(league slug: String) async throws -> LeagueTable? {
+        let path = "\(path(slug))/standings"
+        let latest = try await get(path, [:], as: TableDTO.self, base: tableBase)
+        guard let year = latest.year else { return nil }
+        // Some tables stopped being updated years ago.
+        guard year >= Calendar.current.component(.year, from: Date()) - 2 else { return nil }
+        if !latest.hasStarted,
+           let previous = try? await get(path, ["season": String(year - 1)], as: TableDTO.self, base: tableBase),
+           previous.hasStarted {
+            return previous.table(slug: slug, idPrefix: idPrefix(slug))
+        }
+        return latest.table(slug: slug, idPrefix: idPrefix(slug))
+    }
+
     static func teams(in slug: String) async throws -> [Team] {
         let list = try await get("\(path(slug))/teams", [:], as: TeamListDTO.self)
         let entries = list.sports.first?.leagues.first?.teams ?? []
@@ -116,7 +132,8 @@ enum ESPN {
     private static func get<T: Decodable>(
         _ path: String,
         _ query: [String: String],
-        as type: T.Type
+        as type: T.Type,
+        base: String = base
     ) async throws -> T {
         guard var parts = URLComponents(string: base + path) else { throw URLError(.badURL) }
         if !query.isEmpty {
@@ -322,6 +339,8 @@ struct TeamDTO: Decodable {
     let abbreviation: String?
     let logo: String?
     let logos: [Lossy<LinkDTO>]?
+    let color: String?
+    let alternateColor: String?
 
     func team(idPrefix: String) -> Team {
         let name = displayName ?? shortDisplayName ?? "TBD"
@@ -331,7 +350,8 @@ struct TeamDTO: Decodable {
             name: name,
             shortName: shortDisplayName ?? name,
             abbreviation: abbreviation ?? String(name.prefix(3)).uppercased(),
-            logo: logoText.flatMap { URL(string: $0) }
+            logo: logoText.flatMap { URL(string: $0) },
+            colors: [color, alternateColor].compactMap { $0 }
         )
     }
 }
@@ -496,4 +516,80 @@ struct TeamListDTO: Decodable {
     struct Entry: Decodable { let team: TeamDTO }
 
     let sports: [Sport]
+}
+
+/// Standings are nested: a league can have groups or conferences below it.
+struct TableDTO: Decodable {
+    struct Standings: Decodable {
+        let season: Int?
+        let seasonDisplayName: String?
+        let entries: [Lossy<Entry>]?
+    }
+
+    struct Entry: Decodable {
+        struct Stat: Decodable {
+            let name: String?
+            let displayValue: String?
+        }
+        let team: TeamDTO
+        let stats: [Lossy<Stat>]
+
+        func stat(_ names: String...) -> String? {
+            for name in names {
+                if let found = stats.first(where: { $0.value?.name == name })?.value?.displayValue { return found }
+            }
+            return nil
+        }
+    }
+
+    let name: String?
+    let standings: Standings?
+    let children: [TableDTO]?
+
+    /// This level and those below that have teams.
+    private var groups: [(name: String, standings: Standings)] {
+        let own = standings.flatMap { ($0.entries ?? []).isEmpty ? nil : [(name ?? "", $0)] } ?? []
+        return own + (children ?? []).flatMap { $0.groups }
+    }
+
+    var year: Int? { groups.first?.standings.season }
+
+    var hasStarted: Bool {
+        groups.contains { group in
+            (group.standings.entries ?? []).contains { ($0.value?.stat("gamesPlayed") ?? "0") != "0" }
+        }
+    }
+
+    func table(slug: String, idPrefix: String) -> LeagueTable? {
+        let groups = self.groups
+        guard let first = groups.first else { return nil }
+        let isHockey = slug == ESPN.nhlSlug
+        return LeagueTable(
+            // Football adds the league's name: "2026-27 English Premier League".
+            season: first.standings.seasonDisplayName?.components(separatedBy: " ").first ?? "",
+            columns: isHockey
+                ? [
+                    LeagueTable.played, LeagueTable.won, LeagueTable.lost, LeagueTable.overtimeLost,
+                    LeagueTable.difference, LeagueTable.points
+                ] : LeagueTable.standardColumns,
+            groups: groups.map { group in
+                let entries = (group.standings.entries ?? []).compactMap { $0.value }
+                let ranked = entries.enumerated().map { index, entry in
+                    (rank: entry.stat("rank", "playoffSeed").flatMap { Int($0) } ?? index + 1, entry: entry)
+                }
+                let rows = ranked.sorted { $0.rank < $1.rank }.map { item -> LeagueTable.Row in
+                    let entry = item.entry
+                    let middle = isHockey
+                        ? [entry.stat("losses"), entry.stat("otLosses")]
+                        : [entry.stat("ties", "gamesDrawn"), entry.stat("losses", "gamesLost")]
+                    let values = [entry.stat("gamesPlayed"), entry.stat("wins", "gamesWon")] + middle
+                        + [entry.stat("pointDifferential", "pointsDifference"), entry.stat("points")]
+                    return LeagueTable.Row(
+                        position: item.rank, team: entry.team.team(idPrefix: idPrefix), values: values.map { $0 ?? "–" }
+                    )
+                }
+                return LeagueTable.Group(name: groups.count > 1 ? group.name : "", rows: rows)
+            }
+        )
+    }
 }
