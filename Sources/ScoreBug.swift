@@ -8,15 +8,15 @@ enum ScoreLayout: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private let padding: CGFloat = 6
+private let padding: CGFloat = 5
 
 /// Draws a score like the ones on TV: a block in each team's color, with the scores between them.
 @MainActor
 enum ScoreBug {
-    private static let height: CGFloat = 20
-    private static let logoSide: CGFloat = 16
-    private static let nameFont = NSFont.systemFont(ofSize: 12, weight: .medium)
-    private static let scoreFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+    private static let height: CGFloat = 16
+    private static let logoSide: CGFloat = 13
+    private static let nameFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    private static let scoreFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
     private static let ink = NSColor(white: 0.08, alpha: 1)
 
     /// One team's half, from the outer edge to the middle.
@@ -26,7 +26,7 @@ enum ScoreBug {
         let name: NSAttributedString?
         let score: NSAttributedString
 
-        var blockWidth: CGFloat { logo == nil ? 10 : 22 }
+        var blockWidth: CGFloat { logo == nil ? 8 : 18 }
         var width: CGFloat {
             let nameWidth = name.map { ceil($0.size().width) + padding + 2 } ?? 0
             return blockWidth + nameWidth + padding + ceil(score.size().width) + padding
