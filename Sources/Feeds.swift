@@ -10,14 +10,14 @@ enum Feeds {
         }
     }
 
-    /// The requests that together load all matches for the teams. Some teams are in two feeds.
-    static func schedules(forTeamIDs ids: [String]) -> [@Sendable () async throws -> [Match]] {
+    /// The requests that together load all matches for the teams and leagues. Some teams are in two feeds.
+    static func schedules(forTeamIDs ids: [String], leagues: [String]) -> [@Sendable () async throws -> [Match]] {
         var requests: [@Sendable () async throws -> [Match]] = []
         var others = ids
 
         // These feeds list whole leagues, so one request serves every team.
         let shlTeams = Set(ids.filter { SHL.covers(teamID: $0) })
-        if !shlTeams.isEmpty { requests.append { try await SHL.schedule(teamIDs: shlTeams) } }
+        if !shlTeams.isEmpty || leagues.contains(SHL.leagueSlug) { requests.append { try await SHL.schedule() } }
         others.removeAll { shlTeams.contains($0) }
         for code in ESPN.RugbyCode.allCases {
             let teams = Set(ids.filter { $0.hasPrefix(code.idPrefix) })
@@ -31,24 +31,24 @@ enum Feeds {
                 requests.append { try await Superettan.schedule(code: code) }
             }
         }
+        for slug in leagues where slug != SHL.leagueSlug {
+            requests.append {
+                slug == Superettan.leagueSlug
+                    ? try await Superettan.leagueSchedule() : try await ESPN.leagueSchedule(slug)
+            }
+        }
         return requests
     }
 
-    /// True if live scores are fetched per match. Football on ESPN is fetched per competition instead.
+    /// True if live scores are fetched per match. ESPN gives a whole league's day at once instead.
     static func refreshesByMatch(leagueSlug: String) -> Bool {
-        sport(leagueSlug: leagueSlug) != .football || Superettan.covers(leagueSlug: leagueSlug)
+        leagueSlug == SHL.leagueSlug || Superettan.covers(leagueSlug: leagueSlug)
     }
 
     /// Current score, clock and goals, or nil if the feed has nothing on the match yet.
-    static func refresh(_ match: Match) async throws -> Match? {
-        if let code = ESPN.RugbyCode(leagueSlug: match.leagueSlug) {
-            return try await ESPN.refreshRugby(match, code: code)
-        }
-        switch match.leagueSlug {
-        case ESPN.nhlSlug: return try await ESPN.refreshNHL(match)
-        case SHL.leagueSlug: return try await SHL.refresh(match)
-        default: return try await Superettan.refresh(match)
-        }
+    static func refresh(_ match: Match, withGoals: Bool) async throws -> Match? {
+        match.leagueSlug == SHL.leagueSlug
+            ? try await SHL.refresh(match, withGoals: withGoals) : try await Superettan.refresh(match)
     }
 
     static func sport(leagueSlug: String) -> Sport {

@@ -17,14 +17,12 @@ enum SHL {
         return teams.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    static func schedule(teamIDs: Set<String>) async throws -> [Match] {
-        try await games()
-            .compactMap { $0.match }
-            .filter { $0.involves(teamIDs) }
+    static func schedule() async throws -> [Match] {
+        try await games().compactMap { $0.match }
     }
 
-    /// Current score, clock and goals. Nil before the game has started, when the feed is empty.
-    static func refresh(_ match: Match) async throws -> Match? {
+    /// Current score, clock and, if asked for, goals. Nil before the game has started, when the feed is empty.
+    static func refresh(_ match: Match, withGoals: Bool) async throws -> Match? {
         let id = String(match.id.dropFirst(idPrefix.count))
         let data = try await fetch("gameday/game-overview/\(id)")
         guard !data.isEmpty else { return nil }
@@ -38,7 +36,7 @@ enum SHL {
         fresh.away.score = overview.awayGoals
         if fresh.totalGoals == 0 {
             fresh.goals = []
-        } else if fresh.totalGoals != match.goals.count || fresh.phase == .finished,
+        } else if withGoals, fresh.totalGoals != match.goals.count || fresh.phase == .finished,
                   let events = try? await get("gameday/play-by-play/\(id)", as: [Lossy<EventDTO>].self) {
             // The event list is large, so it is only loaded when the score has moved.
             fresh.goals = events
@@ -66,20 +64,9 @@ enum SHL {
         return []
     }
 
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config)
-    }()
-
     private static func fetch(_ path: String) async throws -> Data {
         guard let url = URL(string: "https://www.shl.se/api/" + path) else { throw URLError(.badURL) }
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-        return data
+        return try await Web.data(for: URLRequest(url: url))
     }
 
     private static func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
@@ -144,7 +131,9 @@ enum SHL {
         let awayTeamInfo: SideDTO
 
         var match: Match? {
-            guard let kickoff = SHL.date(from: rawStartDateTime) else { return nil }
+            // Playoff games are listed long before either team is known.
+            guard let kickoff = SHL.date(from: rawStartDateTime),
+                  homeTeamInfo.team != nil || awayTeamInfo.team != nil else { return nil }
             let phase: MatchPhase
             switch state {
             case "post-game": phase = .finished

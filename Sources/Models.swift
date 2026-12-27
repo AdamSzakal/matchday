@@ -95,6 +95,15 @@ struct League: Hashable, Identifiable {
     var id: String { slug }
 }
 
+/// A league the user follows as a whole.
+struct FollowedLeague: Codable, Hashable, Identifiable {
+    let slug: String
+    let name: String
+    /// Off from the start, as a full round can mean 30 goals.
+    var notifies = false
+    var id: String { slug }
+}
+
 struct LeagueGroup: Identifiable {
     let sport: Sport
     let name: String

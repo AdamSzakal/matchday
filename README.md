@@ -1,6 +1,6 @@
 # Matchday
 
-A macOS menu bar app with fixtures, results and live scores for the football, ice hockey and rugby teams you follow.
+A macOS menu bar app with fixtures, results and live scores for the football, ice hockey and rugby teams and leagues you follow.
 
 During a live game, the menu bar shows the score:
 
@@ -8,7 +8,7 @@ During a live game, the menu bar shows the score:
 
 | Matches | Results | Teams |
 |---|---|---|
-| <img src="docs/matches.png" alt="Live and upcoming matches" width="260"> | <img src="docs/results.png" alt="Results for one team" width="260"> | <img src="docs/teams.png" alt="Choosing a sport, league and teams" width="260"> |
+| <img src="docs/matches.png" alt="Live and upcoming matches" width="260"> | <img src="docs/results.png" alt="Results for followed teams and a league" width="260"> | <img src="docs/teams.png" alt="Choosing teams or a whole league" width="260"> |
 
 ## Install
 
@@ -34,8 +34,10 @@ This builds the app, installs it in Applications and opens it. Run it again afte
 ## What it does
 
 - **Menu bar:** shows both teams' crests and the live score in place of the icon. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
-- **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team only. Click a match to open its page on ESPN, superettan.se or shl.se. Svenska Cupen matches have no page.
+- **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team or league only. Click a match to open its page on ESPN, superettan.se or shl.se. Svenska Cupen matches have no page.
+- **Whole leagues:** choose "Whole league" on the Teams page. Its matches get one line each, below those of your teams. The bell turns on its notifications, which are off from the start. The menu bar keeps to your teams, unless you follow none.
 - **Notifications:** kick-off, goals (tries in rugby) and full time, with the team's crest or both teams'. Each can be turned off in Settings.
+- **Updates:** the app looks for a new release on GitHub every hour. When there is one it tells you, and the Update button installs it and restarts the app. Versions 1.0 and 1.0.1 can't do this, so replace those by hand.
 - **Several live games at once:** the team at the top of your list is the one in the menu bar. Open the app to see the others.
 
 ## Good to know
@@ -43,6 +45,7 @@ This builds the app, installs it in Applications and opens it. Run it again afte
 - Data comes from ESPN's public feed, which includes the NHL and rugby. What ESPN lacks comes from the feeds behind superettan.se (Superettan and Svenska Cupen) and shl.se (SHL). They need no account or key, but they are undocumented, so they could change or stop without notice.
 - Friendlies and Allsvenskan matches come from ESPN also for Superettan clubs. `codesByESPNID` in `Sources/Superettan.swift` links a club in the two feeds; a club missing there only gets its Superettan and cup matches.
 - Rugby shows the half instead of the minute, as ESPN's match clock doesn't run. The Super League (England) isn't in the feed.
+- To go easy on the feeds, a league without notifications is checked every other minute while the app is closed, and a feed that asks for fewer requests is left alone for a while.
 - "TBC" means the league has set the date but not the kick-off time.
 - To add a league, add a line to `LeagueGroup.all` in `Sources/Models.swift`.
 - To uninstall, turn off "Open at login", quit the app and delete it from Applications.

@@ -21,6 +21,13 @@ enum LoadState {
     case idle, loading, loaded, failed
 }
 
+/// What the Matches and Results pages show.
+enum MatchFilter: Hashable {
+    case all
+    case team(String)
+    case league(String)
+}
+
 struct DayGroup: Identifiable {
     let day: Date
     let matches: [Match]
@@ -34,14 +41,18 @@ final class Store: ObservableObject {
     @Published var page: Page = .matches
     @Published private(set) var teams: [Team]
     @Published private(set) var matches: [String: Match] = [:]
-    /// The only team to show on the Matches and Results pages, or nil for all.
-    @Published var teamFilter: String?
+    @Published private(set) var leagues: [FollowedLeague]
+    @Published var filter: MatchFilter = .all
+    /// Groups of league matches that the user has opened or closed.
+    @Published private var flippedGroups = Set<String>()
     @Published private(set) var isLoading = false
     @Published private(set) var lastUpdated: Date?
     @Published private var scheduleError: String?
     @Published private var scoreError: String?
     @Published private var loginError: String?
 
+    /// False until the first attempt to load fixtures is over.
+    var hasLoaded: Bool { lastUpdated != nil || scheduleError != nil }
     var errorMessage: String? { scoreError ?? scheduleError ?? loginError }
 
     @Published var leagueSlug: String {
@@ -85,6 +96,7 @@ final class Store: ObservableObject {
     private enum Key {
         static let teams = "teams"
         static let league = "league"
+        static let leagues = "leagues"
         static let menuBar = "menuBarMode"
         static let kickoff = "notifyKickoff"
         static let goals = "notifyGoals"
@@ -99,9 +111,12 @@ final class Store: ObservableObject {
     private var isTicking = false
     private var nextScheduleAt = Date.distantPast
     private var lastScheduleAt = Date.distantPast
+    private var nextQuietPollAt = Date.distantPast
     private var finishedAt: [String: Date] = [:]
+    private var scoredAt: [String: Date] = [:]
     private var announced = Set<String>()
     private var activity: NSObjectProtocol?
+    private var isPopoverOpen = false
 
     private let minute: TimeInterval = 60
     private let hour: TimeInterval = 3600
@@ -118,6 +133,8 @@ final class Store: ObservableObject {
             teams = Team.defaults
             isFirstLaunch = true
         }
+        leagues = stored.data(forKey: Key.leagues)
+            .flatMap { try? JSONDecoder().decode([FollowedLeague].self, from: $0) } ?? []
         leagueSlug = stored.string(forKey: Key.league) ?? "swe.1"
         menuBarMode = MenuBarMode(rawValue: stored.string(forKey: Key.menuBar) ?? "") ?? .liveAndNext
         notifyKickoff = stored.bool(forKey: Key.kickoff)
@@ -149,8 +166,37 @@ final class Store: ObservableObject {
     }
 
     func filtered(_ list: [Match]) -> [Match] {
-        guard let id = teamFilter else { return list }
-        return list.filter { $0.involves([id]) }
+        switch filter {
+        case .all: return list
+        case .team(let id): return list.filter { $0.involves([id]) }
+        case .league(let slug): return list.filter { $0.leagueSlug == slug }
+        }
+    }
+
+    /// True when every match shown is from one league, so there is no need to group them by league.
+    var showsOneLeague: Bool {
+        if case .league = filter { return true }
+        return teams.isEmpty && leagues.count == 1
+    }
+
+    /// The matches of followed teams, which get full rows. None on a league's own page, where all are equal.
+    func ownMatches(_ list: [Match]) -> [Match] {
+        if showsOneLeague { return [] }
+        let followed = followedIDs
+        return list.filter { $0.involves(followed) }
+    }
+
+    /// The other matches, by league.
+    func leagueMatches(_ list: [Match]) -> [(league: FollowedLeague, matches: [Match])] {
+        let own = Set(ownMatches(list).map { $0.id })
+        let others = Dictionary(grouping: list.filter { !own.contains($0.id) }) { $0.leagueSlug }
+        return leagues.compactMap { league in others[league.slug].map { (league, $0) } }
+    }
+
+    func isOpen(group: String, byDefault: Bool) -> Bool { flippedGroups.contains(group) != byDefault }
+
+    func flip(group: String) {
+        if flippedGroups.remove(group) == nil { flippedGroups.insert(group) }
     }
 
     /// Groups consecutive matches played on the same day, keeping their order.
@@ -175,14 +221,24 @@ final class Store: ObservableObject {
 
     /// The match whose crests and score take the icon's place in the menu bar.
     var menuBarMatch: Match? {
-        menuBarMode == .iconOnly ? nil : liveMatches.first ?? justFinished
+        guard menuBarMode != .iconOnly else { return nil }
+        let live = liveMatches.filter(isForMenuBar)
+        if teams.isEmpty {
+            return live.max { (scoredAt[$0.id] ?? $0.kickoff) < (scoredAt[$1.id] ?? $1.kickoff) } ?? justFinished
+        }
+        return live.first ?? justFinished
+    }
+
+    /// League matches only count for those who follow no team: they would switch the score at every goal.
+    private func isForMenuBar(_ match: Match) -> Bool {
+        teams.isEmpty || match.involves(followedIDs)
     }
 
     /// Keeps the final score up for a while after the whistle.
     private var justFinished: Match? {
         let now = Date()
         return finishedMatches.first { match in
-            guard let ended = finishedAt[match.id] else { return false }
+            guard let ended = finishedAt[match.id], isForMenuBar(match) else { return false }
             return now.timeIntervalSince(ended) < 15 * minute
         }
     }
@@ -191,7 +247,8 @@ final class Store: ObservableObject {
     var menuBarTitle: String {
         guard menuBarMode == .liveAndNext else { return "" }
         let now = Date()
-        let next = upcomingMatches.first { $0.phase == .upcoming && $0.timeConfirmed }
+        let followed = followedIDs
+        let next = upcomingMatches.first { $0.phase == .upcoming && $0.timeConfirmed && $0.involves(followed) }
         guard let match = next else { return "" }
         let wait = match.kickoff.timeIntervalSince(now)
         guard Calendar.current.isDateInToday(match.kickoff) || wait < 12 * hour else { return "" }
@@ -213,9 +270,8 @@ final class Store: ObservableObject {
     func toggle(_ team: Team) {
         if isFollowing(team) {
             teams.removeAll { $0.id == team.id }
-            if teamFilter == team.id { teamFilter = nil }
-            let followed = followedIDs
-            matches = matches.filter { $0.value.involves(followed) }
+            if filter == .team(team.id) { filter = .all }
+            dropUnfollowed()
             saveTeams()
             updateActivity()
         } else {
@@ -233,6 +289,53 @@ final class Store: ObservableObject {
         reordered.insert(team, at: 0)
         teams = reordered
         saveTeams()
+    }
+
+    func isFollowing(league slug: String) -> Bool {
+        leagues.contains { $0.slug == slug }
+    }
+
+    func toggleLeague(_ slug: String) {
+        if isFollowing(league: slug) {
+            leagues.removeAll { $0.slug == slug }
+            if filter == .league(slug) { filter = .all }
+            dropUnfollowed()
+            saveLeagues()
+            updateActivity()
+        } else {
+            leagues.append(FollowedLeague(slug: slug, name: LeagueGroup.leagueName(slug: slug) ?? slug))
+            saveLeagues()
+            refreshNow()
+        }
+    }
+
+    func toggleAlerts(for league: FollowedLeague) {
+        guard let index = leagues.firstIndex(where: { $0.slug == league.slug }) else { return }
+        leagues[index].notifies.toggle()
+        if leagues[index].notifies { Notifier.requestPermission() }
+        saveLeagues()
+        updateActivity()
+    }
+
+    var followsNothing: Bool { teams.isEmpty && leagues.isEmpty }
+
+    private func isFollowed(_ match: Match) -> Bool {
+        match.involves(followedIDs) || isFollowing(league: match.leagueSlug)
+    }
+
+    /// True for matches that can send notifications.
+    private func isAnnounced(_ match: Match) -> Bool {
+        match.involves(followedIDs) || leagues.contains { $0.slug == match.leagueSlug && $0.notifies }
+    }
+
+    private func dropUnfollowed() {
+        matches = matches.filter { isFollowed($0.value) }
+    }
+
+    private func saveLeagues() {
+        if let data = try? JSONEncoder().encode(leagues) {
+            defaults.set(data, forKey: Key.leagues)
+        }
     }
 
     private var followedIDs: Set<String> { Set(teams.map { $0.id }) }
@@ -296,19 +399,23 @@ final class Store: ObservableObject {
         Task { await self.tick() }
     }
 
+    func popoverClosed() { isPopoverOpen = false }
+
     func popoverOpened() {
+        isPopoverOpen = true
+        nextQuietPollAt = .distantPast
         if Date().timeIntervalSince(lastScheduleAt) > 30 * minute { nextScheduleAt = .distantPast }
         Task { await self.tick() }
     }
 
     /// Runs every 20 seconds. Fixtures are reloaded every three hours; live
-    /// scores only while one of the followed teams is playing.
+    /// scores only while a followed team or league is playing.
     private func tick() async {
         guard !isTicking else { return }
         isTicking = true
         defer { isTicking = false }
 
-        guard !teams.isEmpty else {
+        guard !followsNothing else {
             if scheduleError != nil { scheduleError = nil }
             if scoreError != nil { scoreError = nil }
             return
@@ -336,14 +443,19 @@ final class Store: ObservableObject {
         var failures = 0
         var requests = 0
         let ids = teams.map { $0.id }
+        let slugs = leagues.map { $0.slug }
         await withTaskGroup(of: [Match]?.self) { group in
-            for request in Feeds.schedules(forTeamIDs: ids) {
+            for request in Feeds.schedules(forTeamIDs: ids, leagues: slugs) {
                 requests += 1
                 group.addTask { try? await request() }
             }
             for await result in group {
                 if let list = result {
-                    for match in list { fetched[match.id] = match }
+                    for match in list {
+                        // A match can be in both a team's and a league's list, and only one may have the scorers.
+                        if match.goals.isEmpty, let other = fetched[match.id], !other.goals.isEmpty { continue }
+                        fetched[match.id] = match
+                    }
                 } else {
                     failures += 1
                 }
@@ -359,8 +471,7 @@ final class Store: ObservableObject {
             let isRecent = abs(old.kickoff.timeIntervalSince(now)) < 6 * hour
             if failures > 0 || isRecent { merged[id] = old }
         }
-        let followed = followedIDs
-        matches = merged.filter { $0.value.involves(followed) }
+        matches = merged.filter { isFollowed($0.value) }
 
         if failures < requests {
             lastUpdated = now
@@ -387,7 +498,7 @@ final class Store: ObservableObject {
         return result
     }
 
-    /// Competitions a followed team plays in around now.
+    /// Competitions with followed matches around now.
     private func currentLeagues() -> Set<String> {
         let now = Date()
         let nearby = matches.values.filter { abs($0.kickoff.timeIntervalSince(now)) < 14 * 24 * hour }
@@ -405,39 +516,37 @@ final class Store: ObservableObject {
 
     private func refreshScores(alsoChecking extra: Set<String>) async {
         let now = Date()
-        var windows: [String: (from: Date, to: Date)] = [:]
+        var days: [String: Set<String>] = [:]
         var needed = Set<String>()
-        for slug in extra { windows[slug] = (from: now, to: now) }
+        for slug in extra { days[slug] = [ESPN.day(of: now), ESPN.day(of: now.addingTimeInterval(-24 * hour))] }
         var single: [Match] = []
-        for match in matches.values where needsPolling(match, now: now) {
+        // Leagues without notifications are checked every other minute while nobody is looking.
+        let includesQuiet = isPopoverOpen || teams.isEmpty || now >= nextQuietPollAt
+        if includesQuiet { nextQuietPollAt = now.addingTimeInterval(110) }
+        for match in matches.values where needsPolling(match, now: now) && (includesQuiet || isAnnounced(match)) {
             let slug = match.leagueSlug
             if Feeds.refreshesByMatch(leagueSlug: slug) {
                 single.append(match)
                 continue
             }
             needed.insert(slug)
-            if let current = windows[slug] {
-                windows[slug] = (from: min(current.from, match.kickoff), to: max(current.to, match.kickoff))
-            } else {
-                windows[slug] = (from: match.kickoff, to: match.kickoff)
-            }
+            days[slug, default: []].insert(ESPN.day(of: match.kickoff))
         }
 
         var failed = false
-        for (slug, window) in windows {
-            // The feed files matches by US date, so include the day before.
-            let from = window.from.addingTimeInterval(-24 * hour)
-            do {
-                let found = try await ESPN.scoreboard(league: slug, from: from, to: window.to)
-                apply(found)
-                lastUpdated = Date()
-            } catch {
-                if needed.contains(slug) { failed = true }
+        for (slug, leagueDays) in days {
+            for day in leagueDays {
+                do {
+                    apply(await withScorers(try await ESPN.scoreboard(league: slug, day: day)))
+                    lastUpdated = Date()
+                } catch {
+                    if needed.contains(slug) { failed = true }
+                }
             }
         }
         for match in single {
             do {
-                if let found = try await Feeds.refresh(match) { apply([found]) }
+                if let found = try await Feeds.refresh(match, withGoals: isAnnounced(match)) { apply([found]) }
                 lastUpdated = Date()
             } catch {
                 failed = true
@@ -446,9 +555,22 @@ final class Store: ObservableObject {
         scoreError = failed ? "Live scores couldn't be loaded" : nil
     }
 
+    /// NHL scoreboards lack the scorers, so they are added to the games that show them.
+    private func withScorers(_ found: [Match]) async -> [Match] {
+        var result = found
+        for (index, match) in found.enumerated() where match.leagueSlug == ESPN.nhlSlug && match.totalGoals > 0 {
+            let known = matches[match.id]?.goals ?? []
+            result[index].goals = known
+            if match.totalGoals != known.count, match.involves(followedIDs) || (isAnnounced(match) && match.phase == .live),
+               let goals = try? await ESPN.nhlGoals(match) {
+                result[index].goals = goals
+            }
+        }
+        return result
+    }
+
     private func apply(_ found: [Match]) {
-        let followed = followedIDs
-        for var match in found where match.involves(followed) {
+        for var match in found where isFollowed(match) {
             let old = matches[match.id]
             if let old = old {
                 if old.phase == .finished && match.phase != .finished { continue }
@@ -457,6 +579,7 @@ final class Store: ObservableObject {
             }
             guard old != match else { continue }
             if old?.phase == .live && match.phase == .finished { finishedAt[match.id] = Date() }
+            if let old = old, old.totalGoals != match.totalGoals { scoredAt[match.id] = Date() }
             announce(old: old, new: match)
             matches[match.id] = match
         }
@@ -465,7 +588,7 @@ final class Store: ObservableObject {
     // MARK: Notifications
 
     private func announce(old: Match?, new: Match) {
-        guard let old = old else { return }
+        guard let old = old, isAnnounced(new) else { return }
         let justKickedOff = old.phase == .upcoming && new.phase == .live
             && Date().timeIntervalSince(new.kickoff) < 15 * minute
 
@@ -513,7 +636,7 @@ final class Store: ObservableObject {
     /// match without stopping the Mac from going to sleep.
     private func updateActivity() {
         let now = Date()
-        let current = matches.values.filter { needsPolling($0, now: now) }
+        let current = matches.values.filter { needsPolling($0, now: now) && (isAnnounced($0) || teams.isEmpty) }
         let busy = !current.isEmpty
         // Starts ten minutes before kick-off, so the crests are there for the first notification.
         for match in current {

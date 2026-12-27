@@ -26,6 +26,8 @@ struct RootView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+            UpdateNotice()
+
             Divider()
 
             FooterView(store: store)
@@ -38,16 +40,76 @@ struct RootView: View {
         switch store.page {
         case .matches:
             VStack(spacing: 0) {
-                TeamFilter(store: store)
+                MatchFilterMenu(store: store)
                 MatchesView(store: store)
             }
         case .results:
             VStack(spacing: 0) {
-                TeamFilter(store: store)
+                MatchFilterMenu(store: store)
                 ResultsView(store: store)
             }
         case .teams: TeamsView(store: store)
         case .settings: SettingsView(store: store)
+        }
+    }
+}
+
+/// Shown on every page while a newer version is out.
+struct UpdateNotice: View {
+    @ObservedObject private var updater = Updater.shared
+
+    var body: some View {
+        if let release = updater.available {
+            Divider()
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Matchday \(release.version) is available")
+                        .font(.callout.weight(.semibold))
+                    if case .failed(let message) = updater.state {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    } else {
+                        Button("What's new") { NSWorkspace.shared.open(release.page) }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
+                .lineLimit(1)
+                Spacer()
+                if updater.state == .installing {
+                    ProgressView().controlSize(.small)
+                    Text("Updating…").foregroundColor(.secondary)
+                } else {
+                    Button("Update") { Task { await updater.install() } }
+                        .help("Install the new version and restart Matchday")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.accentColor.opacity(0.12))
+        }
+    }
+}
+
+/// The version, and a way to look for a newer one right away.
+struct VersionRow: View {
+    @ObservedObject private var updater = Updater.shared
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Version \(updater.currentVersion)")
+            Spacer()
+            switch updater.state {
+            case .checking: ProgressView().controlSize(.small)
+            case .upToDate: Text("Up to date").foregroundColor(.secondary)
+            // With an update at hand, the notice shows what went wrong.
+            case .failed(let message) where updater.available == nil:
+                Text(message).font(.caption).foregroundColor(.orange)
+            default: EmptyView()
+            }
+            Button("Check for updates") { Task { await updater.check() } }
+                .disabled(updater.state == .checking || updater.state == .installing)
         }
     }
 }
@@ -63,17 +125,18 @@ struct FooterView: View {
                 .lineLimit(1)
             Spacer()
             if store.isLoading {
-                ProgressView().controlSize(.small)
+                // As large as the button it replaces.
+                ProgressView().controlSize(.small).frame(width: 16, height: 16)
             } else {
                 Button {
                     store.refreshNow()
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: "arrow.clockwise").frame(width: 16, height: 16)
                 }
                 .buttonStyle(.borderless)
                 .help("Refresh")
                 .accessibilityLabel("Refresh")
-                .disabled(store.teams.isEmpty)
+                .disabled(store.followsNothing)
             }
             Button("Quit") { NSApp.terminate(nil) }
                 .buttonStyle(.borderless)
@@ -85,30 +148,40 @@ struct FooterView: View {
 
     private var status: String {
         if let message = store.errorMessage { return message }
-        if let date = store.lastUpdated {
-            return "Updated \(date.formatted(date: .omitted, time: .shortened))"
-        }
-        return store.isLoading ? "Loading…" : ""
+        guard let date = store.lastUpdated else { return "" }
+        return "Updated \(date.formatted(date: .omitted, time: .shortened))"
     }
 }
 
 // MARK: - Matches and results
 
-struct TeamFilter: View {
+struct MatchFilterMenu: View {
     @ObservedObject var store: Store
 
     var body: some View {
-        if store.teams.count > 1 {
-            LabeledPicker(label: "Show", selection: $store.teamFilter) {
-                Text("All teams").tag(String?.none)
-                Divider()
-                ForEach(store.teams) { team in
-                    Text(team.name).tag(Optional(team.id))
+        if store.teams.count + store.leagues.count > 1 {
+            HStack {
+                Picker("Show", selection: $store.filter) {
+                    Text(store.leagues.isEmpty ? "All teams" : "All teams and leagues").tag(MatchFilter.all)
+                    Divider()
+                    ForEach(store.teams) { team in
+                        Text(team.name).tag(MatchFilter.team(team.id))
+                    }
+                    if !store.leagues.isEmpty {
+                        Divider()
+                        ForEach(store.leagues) { league in
+                            Text(league.name).tag(MatchFilter.league(league.slug))
+                        }
+                    }
                 }
+                .labelsHidden()
+                .fixedSize()
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 2)
+            .padding(.vertical, 10)
+
+            Divider()
         }
     }
 }
@@ -118,31 +191,21 @@ struct MatchesView: View {
 
     var body: some View {
         let live = store.filtered(store.liveMatches)
-        let days = store.byDay(Array(store.filtered(store.upcomingMatches).prefix(200)))
+        let days = store.byDay(store.filtered(store.upcomingMatches))
 
-        if store.teams.isEmpty {
-            EmptyNote(
-                title: "No teams yet",
-                text: "Follow a team to see its fixtures and live scores here.",
-                buttonTitle: "Choose teams"
-            ) { store.page = .teams }
+        if store.followsNothing {
+            NoTeams(store: store)
         } else if live.isEmpty && days.isEmpty {
-            EmptyNote(
-                title: store.isLoading ? "Loading fixtures…" : "No fixtures published",
-                text: store.isLoading ? "" : "New matches appear here once they are scheduled.",
-                buttonTitle: nil
-            ) {}
+            NoMatches(store: store, title: "No upcoming matches")
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(spacing: Layout.spacing) {
                     if !live.isEmpty {
-                        SectionTitle(text: "Live now")
-                        ForEach(live) { MatchRow(match: $0) }
+                        MatchCard(store: store, title: "Live now", matches: live, isLive: true)
                     }
-                    DayList(days: days)
+                    DayList(store: store, days: days)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 10)
+                .pageLayout()
             }
         }
     }
@@ -152,33 +215,64 @@ struct ResultsView: View {
     @ObservedObject var store: Store
 
     var body: some View {
-        let days = store.byDay(Array(store.filtered(store.finishedMatches).prefix(200)))
+        let days = store.byDay(store.filtered(store.finishedMatches))
 
-        if days.isEmpty {
-            EmptyNote(
-                title: store.isLoading ? "Loading results…" : "No results yet",
-                text: store.isLoading ? "" : "Finished matches for your teams appear here.",
-                buttonTitle: nil
-            ) {}
+        if store.followsNothing {
+            NoTeams(store: store)
+        } else if days.isEmpty {
+            NoMatches(store: store, title: "No results yet")
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    DayList(days: days)
+                LazyVStack(spacing: Layout.spacing) {
+                    DayList(store: store, days: days)
                 }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 10)
+                .pageLayout()
             }
         }
     }
 }
 
+struct NoTeams: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("You don't follow any teams or leagues").foregroundColor(.secondary)
+            Button("Choose") { store.page = .teams }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Stands in for a list without matches: the outline of one until the first load is over.
+struct NoMatches: View {
+    @ObservedObject var store: Store
+    let title: String
+
+    var body: some View {
+        if store.isLoading || !store.hasLoaded {
+            VStack(spacing: Layout.spacing) {
+                ForEach(0..<3) { _ in
+                    Card(title: "Saturday, 1 January") { MatchRow(match: .placeholder, showsLeague: false) }
+                }
+            }
+            .pageLayout()
+            .skeleton()
+        } else {
+            Text(store.errorMessage == nil ? title : "Couldn't load matches")
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
 struct DayList: View {
+    @ObservedObject var store: Store
     let days: [DayGroup]
 
     var body: some View {
         ForEach(days) { group in
-            SectionTitle(text: title(for: group.day))
-            ForEach(group.matches) { MatchRow(match: $0) }
+            MatchCard(store: store, title: title(for: group.day), matches: group.matches)
         }
     }
 
@@ -191,22 +285,145 @@ struct DayList: View {
     }
 }
 
-struct SectionTitle: View {
-    let text: String
+/// Followed teams' matches in full, then the other matches of followed leagues on one line each.
+struct MatchCard: View {
+    @ObservedObject var store: Store
+    let title: String
+    let matches: [Match]
+    var isLive = false
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundColor(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.top, 12)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
+        let own = store.ownMatches(matches)
+        // A league they all share is named once, at the top.
+        let league = own.first?.leagueName ?? ""
+        let isShared = own.allSatisfy { $0.leagueName == league }
+        let groups = store.leagueMatches(matches)
+
+        Card(title: title, detail: isShared ? league : "", tint: isLive ? .green : .primary) {
+            VStack(spacing: 0) {
+                ForEach(own) { match in
+                    if match.id != own.first?.id { line }
+                    MatchRow(match: match, showsLeague: !isShared)
+                }
+                ForEach(groups, id: \.league.id) { group in
+                    if !own.isEmpty || group.league != groups.first?.league { line }
+                    if store.showsOneLeague {
+                        CompactMatchList(matches: group.matches)
+                    } else {
+                        LeagueFold(
+                            store: store, league: group.league, matches: group.matches,
+                            id: "\(title)|\(group.league.slug)", isOpenByDefault: isLive
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var line: some View { Divider().padding(.horizontal, Layout.inset) }
+}
+
+/// One line for a league, which opens to show its matches.
+struct LeagueFold: View {
+    @ObservedObject var store: Store
+    let league: FollowedLeague
+    let matches: [Match]
+    let id: String
+    let isOpenByDefault: Bool
+
+    var body: some View {
+        let isOpen = store.isOpen(group: id, byDefault: isOpenByDefault)
+        let count = matches.count == 1 ? "1 match" : "\(matches.count) matches"
+
+        VStack(spacing: 0) {
+            Button {
+                store.flip(group: id)
+            } label: {
+                HStack(spacing: 6) {
+                    Text(league.name).lineLimit(1)
+                    Spacer()
+                    Text(count).foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.secondary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                }
+                .font(.callout)
+                .padding(.horizontal, Layout.inset)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(RowButtonStyle())
+            .accessibilityLabel("\(league.name), \(count)")
+            .accessibilityHint(isOpen ? "Hides the matches" : "Shows the matches")
+
+            if isOpen { CompactMatchList(matches: matches) }
+        }
+    }
+}
+
+struct CompactMatchList: View {
+    let matches: [Match]
+
+    var body: some View {
+        // Left out for all or none of the rows, to keep the scores in line.
+        let hasNotes = matches.contains { !$0.compactNote.isEmpty }
+        VStack(spacing: 0) {
+            ForEach(matches) { CompactMatchRow(match: $0, hasNotes: hasNotes) }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// A match on one line, with the score or the kick-off between the teams.
+struct CompactMatchRow: View {
+    let match: Match
+    let hasNotes: Bool
+
+    var body: some View {
+        Button {
+            if let link = match.link { NSWorkspace.shared.open(link) }
+        } label: {
+            HStack(spacing: 6) {
+                Text(match.home.team.shortName)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Crest(url: match.home.team.logo)
+                Text(middle)
+                    .font(.callout.monospacedDigit().weight(match.phase == .upcoming ? .regular : .semibold))
+                    .frame(width: 44)
+                Crest(url: match.away.team.logo)
+                Text(match.away.team.shortName)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if hasNotes {
+                    Text(match.compactNote)
+                        .font(.caption.monospacedDigit())
+                        .foregroundColor(match.phase == .live ? .primary : .secondary)
+                        .minimumScaleFactor(0.7)
+                        .frame(width: 44, alignment: .trailing)
+                }
+            }
+            .font(.callout)
+            .lineLimit(1)
+            .padding(.horizontal, Layout.inset)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle(highlights: match.link != nil))
+        .help(match.link == nil ? "" : "Open match page")
+    }
+
+    private var middle: String {
+        switch match.phase {
+        case .upcoming: return match.kickoffTime
+        case .live, .finished: return "\(match.home.score ?? 0)–\(match.away.score ?? 0)"
+        case .off: return "–"
+        }
     }
 }
 
 struct MatchRow: View {
     let match: Match
+    let showsLeague: Bool
 
     var body: some View {
         Button {
@@ -218,8 +435,10 @@ struct MatchRow: View {
                         SideLine(side: match.home, dimmed: lost(match.home, to: match.away))
                         SideLine(side: match.away, dimmed: lost(match.away, to: match.home))
                     }
-                    status
-                        .frame(width: 76, alignment: .trailing)
+                    if match.phase != .finished {
+                        status
+                            .frame(width: 76, alignment: .trailing)
+                    }
                 }
                 ForEach(goalLines, id: \.self) { line in
                     Text(line)
@@ -227,21 +446,27 @@ struct MatchRow: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(match.leagueName)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+                if !footnote.isEmpty {
+                    Text(footnote)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
             }
-            .padding(8)
+            .padding(.horizontal, Layout.inset)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(match.phase == .live ? Color.green.opacity(0.12) : Color.clear)
-            )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle(highlights: match.link != nil))
         .help(match.link == nil ? "" : "Open match page")
+    }
+
+    /// The league, and how the match ended if that wasn't in normal time.
+    private var footnote: String {
+        var parts = showsLeague ? [match.leagueName] : []
+        if match.phase == .finished { parts.append(match.unusualEnding) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -252,15 +477,11 @@ struct MatchRow: View {
                 .font(.body.monospacedDigit())
                 .foregroundColor(match.timeConfirmed ? .primary : .secondary)
         case .live:
-            HStack(spacing: 5) {
-                Circle().fill(Color.green).frame(width: 6, height: 6)
-                Text(match.statusText)
-                    .font(.body.monospacedDigit().weight(.semibold))
-                    .lineLimit(1)
-            }
-        case .finished:
             Text(match.statusText)
-                .foregroundColor(.secondary)
+                .font(.body.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+        case .finished:
+            EmptyView()
         case .off:
             Text(match.statusText)
                 .font(.caption)
@@ -389,56 +610,76 @@ struct TeamsView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
+            VStack(spacing: Layout.spacing) {
                 if !store.teams.isEmpty {
-                    SectionTitle(text: "Your teams")
-                    // Its own stack, as a team can also be in the league list below,
-                    // and a lazy stack leaves rows with a repeated ID blank.
-                    VStack(spacing: 2) {
-                        ForEach(store.teams) { team in
-                            FollowedTeamRow(store: store, team: team)
-                        }
-                    }
-                }
-
-                SectionTitle(text: "Add teams")
-                VStack(spacing: 8) {
-                    LabeledPicker(label: "Sport", selection: $store.sport) {
-                        ForEach(Sport.allCases) { sport in
-                            Text(sport.rawValue).tag(sport)
-                        }
-                    }
-                    LabeledPicker(label: "League", selection: $store.leagueSlug) {
-                        ForEach(LeagueGroup.all.filter { $0.sport == store.sport }) { group in
-                            Section(group.name) {
-                                ForEach(group.leagues) { league in
-                                    Text(league.name).tag(league.slug)
-                                }
+                    Card(title: "Your teams") {
+                        VStack(spacing: 2) {
+                            ForEach(store.teams) { team in
+                                FollowedTeamRow(store: store, team: team)
                             }
                         }
+                        .padding(.vertical, 4)
                     }
-                    TextField("Filter teams", text: $store.search)
-                        .textFieldStyle(.roundedBorder)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
 
-                leagueList
+                if !store.leagues.isEmpty {
+                    Card(title: "Your leagues") {
+                        VStack(spacing: 2) {
+                            ForEach(store.leagues) { league in
+                                FollowedLeagueRow(store: store, league: league)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Card(title: "Add teams or a league") {
+                    VStack(spacing: 0) {
+                        leaguePicker
+                        Divider()
+                        WholeLeagueRow(store: store)
+                            .padding(.vertical, 4)
+                        Divider().padding(.horizontal, Layout.inset)
+                        leagueList
+                            .padding(.vertical, 4)
+                    }
+                }
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 10)
+            .pageLayout()
         }
         .onAppear { store.loadLeagueIfNeeded() }
+    }
+
+    private var leaguePicker: some View {
+        VStack(spacing: 8) {
+            LabeledPicker(label: "Sport", selection: $store.sport) {
+                ForEach(Sport.allCases) { sport in
+                    Text(sport.rawValue).tag(sport)
+                }
+            }
+            LabeledPicker(label: "League", selection: $store.leagueSlug) {
+                ForEach(LeagueGroup.all.filter { $0.sport == store.sport }) { group in
+                    Section(group.name) {
+                        ForEach(group.leagues) { league in
+                            Text(league.name).tag(league.slug)
+                        }
+                    }
+                }
+            }
+            TextField("Filter teams", text: $store.search)
+                .textFieldStyle(.roundedBorder)
+        }
+        .padding(Layout.inset)
     }
 
     @ViewBuilder
     private var leagueList: some View {
         switch store.leagueState {
         case .idle, .loading:
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-                .padding()
+            VStack(spacing: 2) {
+                ForEach(0..<20) { _ in LeagueTeamRow(store: store, team: Match.placeholder.home.team) }
+            }
+            .skeleton()
         case .failed:
             VStack(spacing: 8) {
                 Text("Couldn't load this league.")
@@ -454,8 +695,10 @@ struct TeamsView: View {
                     .frame(maxWidth: .infinity)
                     .padding()
             } else {
-                ForEach(store.filteredLeagueTeams) { team in
-                    LeagueTeamRow(store: store, team: team)
+                VStack(spacing: 2) {
+                    ForEach(store.filteredLeagueTeams) { team in
+                        LeagueTeamRow(store: store, team: team)
+                    }
                 }
             }
         }
@@ -490,8 +733,67 @@ struct FollowedTeamRow: View {
             .help("Stop following")
             .accessibilityLabel("Stop following \(team.name)")
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, Layout.inset)
         .padding(.vertical, 4)
+    }
+}
+
+struct FollowedLeagueRow: View {
+    @ObservedObject var store: Store
+    let league: FollowedLeague
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(league.name).lineLimit(1)
+            Spacer()
+            Button {
+                store.toggleAlerts(for: league)
+            } label: {
+                Image(systemName: league.notifies ? "bell.fill" : "bell.slash")
+                    .frame(width: 18)
+            }
+            .buttonStyle(.borderless)
+            .help(league.notifies ? "Notifications are on for every match" : "Notifications are off")
+            .accessibilityLabel("Notifications for \(league.name)")
+            .accessibilityValue(league.notifies ? "On" : "Off")
+            Button {
+                store.toggleLeague(league.slug)
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Stop following")
+            .accessibilityLabel("Stop following \(league.name)")
+        }
+        .padding(.horizontal, Layout.inset)
+        .padding(.vertical, 4)
+    }
+}
+
+/// Follows every match of the chosen league, apart from the teams followed one by one.
+struct WholeLeagueRow: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        let following = store.isFollowing(league: store.leagueSlug)
+        Button {
+            store.toggleLeague(store.leagueSlug)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "list.bullet")
+                    .foregroundColor(.secondary)
+                    .frame(width: 18)
+                Text("Whole league")
+                Spacer()
+                Image(systemName: following ? "checkmark.circle.fill" : "plus.circle")
+                    .foregroundColor(following ? .green : .secondary)
+            }
+            .padding(.horizontal, Layout.inset)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityLabel(following ? "Stop following the whole league" : "Follow the whole league")
     }
 }
 
@@ -511,11 +813,11 @@ struct LeagueTeamRow: View {
                 Image(systemName: following ? "checkmark.circle.fill" : "plus.circle")
                     .foregroundColor(following ? .green : .secondary)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, Layout.inset)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle())
         .accessibilityLabel(following ? "Stop following \(team.name)" : "Follow \(team.name)")
     }
 }
@@ -526,43 +828,80 @@ struct SettingsView: View {
     @ObservedObject var store: Store
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Menu bar shows")
-            Picker("Menu bar shows", selection: $store.menuBarMode) {
-                ForEach(MenuBarMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+        ScrollView {
+            VStack(spacing: Layout.spacing) {
+                Card(title: "Menu bar shows") {
+                    Picker("Menu bar shows", selection: $store.menuBarMode) {
+                        ForEach(MenuBarMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+                    .padding(Layout.inset)
+                }
+
+                Card(title: "Notify me about") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
+                        Toggle("Goals and tries", isOn: $store.notifyGoals)
+                        Toggle("Full time", isOn: $store.notifyFullTime)
+                    }
+                    .padding(Layout.inset)
+                }
+
+                Card(title: "General") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Open at login", isOn: $store.launchAtLogin)
+                        Divider()
+                        VersionRow()
+                    }
+                    .padding(Layout.inset)
                 }
             }
-            .pickerStyle(.radioGroup)
-            .labelsHidden()
-            .padding(.horizontal, 6)
-
-            SectionTitle(text: "Notify me about")
-            Group {
-                Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
-                Toggle("Goals and tries", isOn: $store.notifyGoals)
-                Toggle("Full time", isOn: $store.notifyFullTime)
-            }
-            .padding(.horizontal, 6)
-
-            SectionTitle(text: "General")
-            Toggle("Open at login", isOn: $store.launchAtLogin)
-                .padding(.horizontal, 6)
-
-            Spacer()
-
-            Text("Scores come from ESPN, superettan.se (Superettan and Svenska Cupen) and shl.se. Live matches update every 20 seconds.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(6)
+            .pageLayout()
         }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 // MARK: - Shared
+
+/// A titled box around one section of a page.
+struct Card<Content: View>: View {
+    let title: String
+    var detail = ""
+    var tint: Color = .primary
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Text(detail).font(.caption)
+            }
+            .lineLimit(1)
+            .foregroundColor(.secondary)
+            .padding(.horizontal, Layout.inset)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipShape(shape)
+                .background(shape.fill(tint.opacity(tint == .primary ? 0.05 : 0.12)))
+                .overlay(shape.strokeBorder(tint.opacity(tint == .primary ? 0.08 : 0.25)))
+        }
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8) }
+}
+
+enum Layout {
+    /// Around and between cards.
+    static let spacing: CGFloat = 12
+    /// From a card's edge to what is in it.
+    static let inset: CGFloat = 10
+}
 
 /// A menu with a small label, left aligned so that stacked ones line up.
 struct LabeledPicker<Value: Hashable, Options: View>: View {
@@ -584,26 +923,70 @@ struct LabeledPicker<Value: Hashable, Options: View>: View {
     }
 }
 
-struct EmptyNote: View {
-    let title: String
-    let text: String
-    let buttonTitle: String?
-    let action: () -> Void
+/// Lights up the whole row under the pointer, to show that all of it can be clicked.
+struct RowButtonStyle: ButtonStyle {
+    var highlights = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        HoverHighlight(isOn: highlights, isPressed: configuration.isPressed) { configuration.label }
+    }
+}
+
+private struct HoverHighlight<Content: View>: View {
+    /// Does the job of @State, see the top of this file.
+    final class Hover: ObservableObject {
+        @Published var isInside = false
+    }
+
+    let isOn: Bool
+    let isPressed: Bool
+    @ViewBuilder let content: () -> Content
+    @StateObject private var hover = Hover()
 
     var body: some View {
-        VStack(spacing: 8) {
-            Text(title).font(.headline)
-            if !text.isEmpty {
-                Text(text)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if let buttonTitle = buttonTitle {
-                Button(buttonTitle, action: action)
-                    .padding(.top, 4)
-            }
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        content()
+            .background(Color.primary.opacity(!isOn ? 0 : isPressed ? 0.12 : hover.isInside ? 0.06 : 0))
+            .onHover { hover.isInside = $0 }
     }
+}
+
+extension View {
+    /// Space around a page of cards. Scroll bars that are always shown take up the right margin,
+    /// so the width is what the cards have without one and only shrinks as much as it must.
+    func pageLayout() -> some View {
+        frame(maxWidth: RootView.width - 2 * Layout.spacing)
+            .padding(.leading, Layout.spacing)
+            .padding(.vertical, Layout.spacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Gray shapes in place of the text, for rows that haven't loaded yet.
+    func skeleton() -> some View {
+        redacted(reason: .placeholder)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private extension Match {
+    /// How a finished match ended, or empty if that was in normal time.
+    var unusualEnding: String { ["FT", "Final"].contains(statusText) ? "" : statusText }
+
+    /// What the one-line row says after the teams.
+    var compactNote: String {
+        switch phase {
+        case .upcoming: return ""
+        case .live, .off: return statusText
+        case .finished: return unusualEnding
+        }
+    }
+
+    /// Gives skeleton rows the size of real ones.
+    static let placeholder: Match = {
+        let team = Team(id: "", name: "Team name", shortName: "Team name", abbreviation: "", logo: nil)
+        return Match(
+            id: "", kickoff: .distantPast, timeConfirmed: true, leagueSlug: "", leagueName: "",
+            home: Side(team: team), away: Side(team: team), phase: .upcoming, statusText: "", goals: [], link: nil
+        )
+    }()
 }

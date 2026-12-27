@@ -34,13 +34,6 @@ enum ESPN {
         slug == nhlSlug ? nhlPrefix : RugbyCode(leagueSlug: slug)?.idPrefix ?? ""
     }
 
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config)
-    }()
-
     /// Fixtures and results for one team, across every competition it plays in.
     static func schedule(teamID: String) async throws -> [Match] {
         if teamID.hasPrefix(nhlPrefix) {
@@ -65,57 +58,51 @@ enum ESPN {
         return upcoming.matches(defaultSlug: nil) + played.matches(defaultSlug: nil)
     }
 
-    /// Current scores for one competition between two dates.
-    static func scoreboard(league slug: String, from: Date, to: Date) async throws -> [Match] {
-        let range = "\(dayFormatter.string(from: from))-\(dayFormatter.string(from: to))"
-        let board = try await get("soccer/\(slug)/scoreboard", ["dates": range, "limit": "300"], as: EventsDTO.self)
-        return board.matches(defaultSlug: slug)
+    /// A whole league, from last month to the month after next.
+    static func leagueSchedule(_ slug: String) async throws -> [Match] {
+        try await monthly(-1...2) { try await matches(league: slug, dates: $0) }
     }
 
-    /// Current score, clock and goals for one NHL game.
-    static func refreshNHL(_ match: Match) async throws -> Match? {
-        // Hockey scoreboards take a single day, in US Eastern time.
-        let day = easternDayFormatter.string(from: match.kickoff)
-        let board = try await get("hockey/nhl/scoreboard", ["dates": day], as: EventsDTO.self)
-        let games = board.matches(defaultSlug: nhlSlug, idPrefix: nhlPrefix)
-        guard var fresh = games.first(where: { $0.id == match.id }) else { return nil }
-
-        fresh.goals = fresh.totalGoals == 0 ? [] : match.goals
-        // Scorers are in a larger feed, so it is only loaded when the score has moved.
-        if fresh.totalGoals != match.goals.count, fresh.totalGoals > 0 {
-            let event = String(match.id.dropFirst(nhlPrefix.count))
-            if let summary = try? await get("hockey/nhl/summary", ["event": event], as: SummaryDTO.self) {
-                fresh.goals = (summary.plays ?? []).compactMap { $0.value?.goal(idPrefix: nhlPrefix) }
-            }
-        }
-        return fresh
+    /// Current scores for one league on one day, as given by `day(of:)`. NHL games come without scorers.
+    static func scoreboard(league slug: String, day: String) async throws -> [Match] {
+        try await matches(league: slug, dates: day)
     }
 
-    /// Fixtures and results for rugby teams, which have no schedules of their own in the feed.
-    static func rugbySchedule(_ code: RugbyCode, teamIDs: Set<String>) async throws -> [Match] {
+    private static func matches(league slug: String, dates: String) async throws -> [Match] {
+        try await get("\(path(slug))/scoreboard", ["dates": dates, "limit": "1000"], as: EventsDTO.self)
+            .matches(defaultSlug: slug, idPrefix: idPrefix(slug))
+    }
+
+    /// Loads month by month, because the feed silently drops matches from longer lists.
+    private static func monthly(
+        _ months: ClosedRange<Int>, load: @escaping @Sendable (String) async throws -> [Match]
+    ) async throws -> [Match] {
         let now = Date()
-        // By month, because the feed silently drops matches from longer lists.
-        let months = (-6...11).compactMap { easternCalendar.date(byAdding: .month, value: $0, to: now) }
+        let dates = months
+            .compactMap { easternCalendar.date(byAdding: .month, value: $0, to: now) }
+            .map { String(easternDayFormatter.string(from: $0).prefix(6)) }
         return try await withThrowingTaskGroup(of: [Match].self) { group in
-            for month in months {
-                let dates = String(easternDayFormatter.string(from: month).prefix(6))
-                group.addTask { try await rugbyMatches(code, dates: dates) }
-            }
+            for month in dates { group.addTask { try await load(month) } }
             var found: [Match] = []
-            for try await matches in group { found += matches.filter { $0.involves(teamIDs) } }
+            for try await matches in group { found += matches }
             return found
         }
     }
 
-    /// Current score, half and tries for one rugby match.
-    static func refreshRugby(_ match: Match, code: RugbyCode) async throws -> Match? {
-        let day = easternDayFormatter.string(from: match.kickoff)
-        return try await rugbyMatches(code, dates: day).first { $0.id == match.id }
+    /// The day ESPN files a match under, in US Eastern time. Its scoreboards reject date ranges.
+    static func day(of date: Date) -> String { easternDayFormatter.string(from: date) }
+
+    /// The scorers of an NHL game. They are in a larger feed than the score, so only load them when it has moved.
+    static func nhlGoals(_ match: Match) async throws -> [Goal] {
+        let event = String(match.id.dropFirst(nhlPrefix.count))
+        let summary = try await get("hockey/nhl/summary", ["event": event], as: SummaryDTO.self)
+        return (summary.plays ?? []).compactMap { $0.value?.goal(idPrefix: nhlPrefix) }
     }
 
-    private static func rugbyMatches(_ code: RugbyCode, dates: String) async throws -> [Match] {
-        try await get("\(code.allMatches)/scoreboard", ["dates": dates, "limit": "1000"], as: EventsDTO.self)
-            .matches(defaultSlug: code.allMatches, idPrefix: code.idPrefix)
+    /// Fixtures and results for rugby teams, which have no schedules of their own in the feed.
+    static func rugbySchedule(_ code: RugbyCode, teamIDs: Set<String>) async throws -> [Match] {
+        try await monthly(-6...11) { try await matches(league: code.allMatches, dates: $0) }
+            .filter { $0.involves(teamIDs) }
     }
 
     static func teams(in slug: String) async throws -> [Team] {
@@ -136,23 +123,11 @@ enum ESPN {
             parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         }
         guard let url = parts.url else { throw URLError(.badURL) }
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
+        let data = try await Web.data(for: URLRequest(url: url))
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     // MARK: Dates
-
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyyMMdd"
-        return f
-    }()
 
     private static let easternCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)

@@ -63,15 +63,21 @@ enum Superettan {
               d: teamsForLeague(configLeagueName: "allsvenskan", configSeasonStartYear: $previous) { \(teamFields) }
             }
             """, ["code": code, "previous": year - 1, "current": year, "next": year + 1], as: ScheduleDTO.self)
+        return data.matches
+    }
 
-        var logos: [String: URL] = [:]
-        for team in [data.a, data.b, data.c, data.d].flatMap({ $0?.all ?? [] }) {
-            if let code = team.abbrv, logos[code] == nil { logos[code] = team.logo }
-        }
-        return [data.previous, data.current, data.next]
-            .flatMap { $0?.matches ?? [] }
-            .compactMap { $0.value?.match(logos: logos) }
-            .filter { covers(leagueSlug: $0.leagueSlug) }
+    /// Every Superettan match of last season and this one.
+    static func leagueSchedule() async throws -> [Match] {
+        let year = currentYear
+        let data = try await get("""
+            query($previous: Int!, $current: Int!) {
+              previous: matchesForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { matches { \(matchFields) configSeasonStartYear } }
+              current: matchesForLeague(configLeagueName: "superettan", configSeasonStartYear: $current) { matches { \(matchFields) configSeasonStartYear } }
+              a: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $current) { \(teamFields) }
+              b: teamsForLeague(configLeagueName: "superettan", configSeasonStartYear: $previous) { \(teamFields) }
+            }
+            """, ["previous": year - 1, "current": year], as: ScheduleDTO.self)
+        return data.matches
     }
 
     /// Current score, minute and goals for one match.
@@ -101,13 +107,6 @@ enum Superettan {
         homeTeamName homeTeamAbbrv homeTeamScore visitingTeamName visitingTeamAbbrv visitingTeamScore
         """
 
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return URLSession(configuration: config)
-    }()
-
     private struct Reply<Value: Decodable>: Decodable { let data: Value }
 
     private static func get<T: Decodable>(
@@ -120,10 +119,7 @@ enum Superettan {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
+        let data = try await Web.data(for: request)
         return try JSONDecoder().decode(Reply<T>.self, from: data).data
     }
 
@@ -164,6 +160,17 @@ enum Superettan {
     private struct ScheduleDTO: Decodable {
         let previous, current, next: MatchListDTO?
         let a, b, c, d: TeamListDTO?
+
+        var matches: [Match] {
+            var logos: [String: URL] = [:]
+            for team in [a, b, c, d].flatMap({ $0?.all ?? [] }) {
+                if let code = team.abbrv, logos[code] == nil { logos[code] = team.logo }
+            }
+            return [previous, current, next]
+                .flatMap { $0?.matches ?? [] }
+                .compactMap { $0.value?.match(logos: logos) }
+                .filter { Superettan.covers(leagueSlug: $0.leagueSlug) }
+        }
     }
 
     private struct EventDTO: Decodable {

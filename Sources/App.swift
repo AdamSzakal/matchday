@@ -17,7 +17,7 @@ enum Main {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = Store()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
 
         popover.behavior = .transient
+        popover.delegate = self
         popover.contentSize = NSSize(width: RootView.width, height: RootView.height)
         popover.contentViewController = NSHostingController(rootView: RootView(store: store))
 
@@ -58,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         store.start()
+        Updater.shared.start()
+        Notifier.onUpdateTapped = { [weak self] in self?.showPopover() }
         updateTitle()
 
         // First launch: show the teams that are followed from the start.
@@ -127,6 +130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func popoverDidClose(_ notification: Notification) { store.popoverClosed() }
+
     private func showPopover() {
         guard let button = statusItem?.button, !popover.isShown else { return }
         NSApp.activate(ignoringOtherApps: true)
@@ -137,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum Notifier {
+    static let updatePrefix = "update-"
+    /// Runs when the user clicks the notification about a new version.
+    @MainActor static var onUpdateTapped: (() -> Void)?
+
     private static let presenter = NotificationPresenter()
 
     static func setUp() {
@@ -178,5 +187,16 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.notification.request.identifier.hasPrefix(Notifier.updatePrefix) {
+            Task { @MainActor in Notifier.onUpdateTapped?() }
+        }
+        completionHandler()
     }
 }
