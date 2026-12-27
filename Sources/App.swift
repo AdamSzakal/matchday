@@ -147,13 +147,26 @@ enum Notifier {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func send(id: String, title: String, body: String) {
+    static func send(id: String, title: String, body: String, image: Data?) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        if let image = image, let attachment = attachment(image) { content.attachments = [attachment] }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+
+    /// macOS shows it at the right of the banner, and takes over the file once the notification is sent.
+    private static func attachment(_ png: Data) -> UNNotificationAttachment? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        do {
+            try png.write(to: file)
+            return try UNNotificationAttachment(identifier: "crests", url: file)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
     }
 }
 

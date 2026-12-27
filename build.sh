@@ -62,7 +62,7 @@ PLIST
 
 xattr -cr "$APP"
 codesign --force --sign - "$APP"
-ditto -c -k --keepParent "$APP" "build/$NAME-app.zip"
+ditto -c -k --norsrc --noextattr --keepParent "$APP" "build/$NAME-app.zip"
 
 DEST="/Applications"
 if [ ! -w "$DEST" ]; then

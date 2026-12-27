@@ -12,21 +12,30 @@ During a live game, the menu bar shows the score:
 
 ## Install
 
-Needs macOS 12 or later, on Apple silicon or Intel. You don't need Xcode, only Apple's free Command Line Tools. The script offers to install them if they are missing.
+Needs macOS 12 or later, on Apple silicon or Intel.
 
-1. Unzip and open Terminal.
-2. Type `bash ` with a space after it, drag `build.sh` into the window and press Return.
-3. Matchday opens on the Teams page, already following Liverpool and Helsingborgs IF. Pick a sport and a league to add other teams, or remove these.
+1. Download `Matchday-app.zip` from the [latest release](https://github.com/AdamSzakal/matchday/releases/latest) and unzip it.
+2. Move Matchday to Applications and open it.
+3. The app isn't notarized by Apple, so macOS blocks it the first time. On macOS 15 or later, go to System Settings → Privacy & Security and click Open Anyway. On older versions, right-click the app and choose Open.
 
-To use it on another Mac without building there, copy `build/Matchday-app.zip` to it, unzip and move the app to Applications. The first time, right-click it and choose Open.
+Matchday opens on the Teams page, already following Liverpool and Helsingborgs IF. Pick a sport and a league to add other teams, or remove these.
 
-Run the same script again after changing the code. Your teams and settings are kept.
+### Build it yourself
+
+You don't need Xcode, only Apple's free Command Line Tools. The script offers to install them if they are missing.
+
+```
+git clone https://github.com/AdamSzakal/matchday.git
+bash matchday/build.sh
+```
+
+This builds the app, installs it in Applications and opens it. Run it again after changing the code. Your teams and settings are kept.
 
 ## What it does
 
 - **Menu bar:** shows both teams' crests and the live score in place of the icon. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
 - **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team only. Click a match to open its page on ESPN, superettan.se or shl.se. Svenska Cupen matches have no page.
-- **Notifications:** kick-off, goals (tries in rugby) and full time. Each can be turned off in Settings.
+- **Notifications:** kick-off, goals (tries in rugby) and full time, with the team's crest or both teams'. Each can be turned off in Settings.
 - **Several live games at once:** the team at the top of your list is the one in the menu bar. Open the app to see the others.
 
 ## Good to know

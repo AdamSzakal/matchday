@@ -470,7 +470,7 @@ final class Store: ObservableObject {
             && Date().timeIntervalSince(new.kickoff) < 15 * minute
 
         if justKickedOff && notifyKickoff {
-            send(key: "kickoff", match: new, title: new.sport == .hockey ? "Face-off" : "Kick-off", body: "\(new.home.team.shortName) – \(new.away.team.shortName)")
+            send(key: "kickoff", match: new, crests: [new.home.team, new.away.team], title: new.sport == .hockey ? "Face-off" : "Kick-off", body: "\(new.home.team.shortName) – \(new.away.team.shortName)")
         }
 
         let homeGain = (new.home.score ?? 0) - (old.home.score ?? 0)
@@ -489,20 +489,22 @@ final class Store: ObservableObject {
             send(
                 key: "goal-\(new.home.score ?? 0)-\(new.away.score ?? 0)",
                 match: new,
+                crests: [side.team],
                 title: "\(isRugby ? "Try" : "Goal") for \(side.team.shortName)",
                 body: body
             )
         }
 
         if notifyFullTime, old.phase == .live, new.phase == .finished {
-            send(key: "end", match: new, title: "Full time", body: new.fullScore)
+            send(key: "end", match: new, crests: [new.home.team, new.away.team], title: "Full time", body: new.fullScore)
         }
     }
 
-    private func send(key: String, match: Match, title: String, body: String) {
+    private func send(key: String, match: Match, crests: [Team], title: String, body: String) {
         let id = "\(match.id)-\(key)"
         guard announced.insert(id).inserted else { return }
-        Notifier.send(id: id, title: title, body: body)
+        let image = CrestStore.shared.notificationImage(for: crests)
+        Notifier.send(id: id, title: title, body: body, image: image)
     }
 
     // MARK: Staying awake during matches
@@ -511,7 +513,13 @@ final class Store: ObservableObject {
     /// match without stopping the Mac from going to sleep.
     private func updateActivity() {
         let now = Date()
-        let busy = matches.values.contains { needsPolling($0, now: now) }
+        let current = matches.values.filter { needsPolling($0, now: now) }
+        let busy = !current.isEmpty
+        // Starts ten minutes before kick-off, so the crests are there for the first notification.
+        for match in current {
+            CrestStore.shared.load(match.home.team.logo)
+            CrestStore.shared.load(match.away.team.logo)
+        }
         if busy && activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep,

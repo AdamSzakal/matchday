@@ -350,6 +350,36 @@ final class CrestStore: ObservableObject {
             loading.remove(url)
         }
     }
+
+    /// The teams' crests side by side as a square PNG, or nil if none has loaded.
+    func notificationImage(for teams: [Team]) -> Data? {
+        let crests = teams.compactMap { $0.logo.flatMap { images[$0] } }.filter { $0.size.width > 0 && $0.size.height > 0 }
+        let side: CGFloat = 256
+        guard !crests.isEmpty, let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(side), pixelsHigh: Int(side), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        // White, as dark crests would disappear on a dark banner.
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: side, height: side).fill()
+
+        let margin: CGFloat = 12
+        let slot = (side - margin) / CGFloat(crests.count) - margin
+        for (index, crest) in crests.enumerated() {
+            let scale = min(slot / crest.size.width, (side - 2 * margin) / crest.size.height)
+            let size = NSSize(width: crest.size.width * scale, height: crest.size.height * scale)
+            let center = margin + slot / 2 + CGFloat(index) * (slot + margin)
+            crest.draw(in: NSRect(
+                x: center - size.width / 2, y: (side - size.height) / 2, width: size.width, height: size.height
+            ))
+        }
+        return bitmap.representation(using: .png, properties: [:])
+    }
 }
 
 // MARK: - Teams
