@@ -23,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private let scoreView = ScoreView()
-    private var icon: NSImage?
+    /// What shows when there is no score: the next match, or the icon if the title is empty.
+    private var idle: (title: String, image: NSImage?) = ("", nil)
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,12 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            icon = NSImage(systemSymbolName: "sportscourt", accessibilityDescription: "Matchday")
-            icon?.isTemplate = true
-            button.image = icon
-            button.imagePosition = .imageLeading
-            let size = NSFont.menuBarFont(ofSize: 0).pointSize
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+            idle.image = icon
+            button.image = idle.image
+            button.imagePosition = .imageOnly
             button.target = self
             button.action = #selector(clicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -82,18 +80,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let match = store.menuBarMatch {
             let content = ScoreBug.content(match, among: store.menuBarMatches, layout: store.scoreLayout)
             scoreView.show(content, in: button)
-            if !button.title.isEmpty { button.title = "" }
             button.setAccessibilityLabel("\(match.fullScore), \(match.statusText)")
             return
         }
-        if button.image !== icon {
-            scoreView.hide()
-            button.image = icon
-            button.setAccessibilityLabel(nil)
-        }
         let title = store.menuBarTitle
-        let text = title.isEmpty ? "" : " " + title
-        if button.title != text { button.title = text }
+        if title != idle.title { idle = (title, title.isEmpty ? icon : ScoreBug.image(title)) }
+        if button.image !== idle.image {
+            scoreView.hide()
+            button.image = idle.image
+            button.setAccessibilityLabel(title.isEmpty ? nil : title)
+        }
+    }
+
+    private var icon: NSImage? {
+        let icon = NSImage(systemSymbolName: "sportscourt", accessibilityDescription: "Matchday")
+        icon?.isTemplate = true
+        return icon
     }
 
     /// A right click, or one with Control held down, goes to the next live match.

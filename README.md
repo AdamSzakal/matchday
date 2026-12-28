@@ -33,7 +33,7 @@ This builds the app, installs it in Applications and opens it. Run it again afte
 
 ## What it does
 
-- **Menu bar:** shows the live score in place of the icon, in the teams' colors. Choose in Settings whether it has their logos, their names or both. On matchdays it shows the next kick-off instead, and the final score stays up for 15 minutes.
+- **Menu bar:** shows the live score in place of the icon, in the teams' colors. Choose in Settings whether it has their logos, their names or both. On matchdays it shows the next kick-off instead, on a faint background, and the final score stays up for 15 minutes.
 - **Matches and Results:** cover every competition your teams play in, with scorers for live games. The menu at the top shows one team or league only. Click a match to open its page on ESPN, superettan.se, shl.se, world.rugby or thescore.com. Svenska Cupen matches have no page.
 - **Tables:** switch Results from Matches to Table to see the standings, with your teams highlighted. Without a team or league chosen, you get the tables of all leagues your teams play in.
 - **Cups:** follow the big national ones as you would a league, like Svenska Cupen, the FA Cup, Copa del Rey and DFB-Pokal.

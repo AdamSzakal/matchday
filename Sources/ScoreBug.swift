@@ -20,6 +20,7 @@ enum ScoreBug {
     private static let logoSide: CGFloat = 13
     private static let nameFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let scoreFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+    private static let nextFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
     private static let ink = NSColor(white: 0.08, alpha: 1)
 
     /// One team's half, from the outer edge to the middle.
@@ -85,6 +86,19 @@ enum ScoreBug {
             draw(content)
             return true
         }
+    }
+
+    /// The next match, on a faint background. macOS gives it the same color as the other icons in the menu bar.
+    static func image(_ nextMatch: String) -> NSImage {
+        let title = text(nextMatch, nextFont), size = title.size(), margin = padding + 1
+        let image = NSImage(size: NSSize(width: ceil(size.width) + 2 * margin, height: height), flipped: false) { bounds in
+            NSColor(white: 0, alpha: 0.15).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+            title.draw(at: NSPoint(x: margin, y: (bounds.height - size.height) / 2))
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     /// `progress` is how far it has come from `old`, 0 to 1.

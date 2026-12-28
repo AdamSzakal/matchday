@@ -382,7 +382,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The next match, shown beside the icon on matchdays.
+    /// The next match, shown in place of the icon on matchdays.
     var menuBarTitle: String {
         guard menuBarMode == .liveAndNext else { return "" }
         let now = Date()
