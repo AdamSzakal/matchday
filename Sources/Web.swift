@@ -38,6 +38,7 @@ enum Web {
             let seconds = http.value(forHTTPHeaderField: "Retry-After").flatMap { TimeInterval($0) } ?? 300
             await pauses.pause(host, for: min(max(seconds, 60), 3600))
         }
+        if http.statusCode == 404 { throw URLError(.fileDoesNotExist) }
         guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
         return data
     }

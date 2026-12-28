@@ -5,6 +5,8 @@ import Foundation
 enum Page: String, CaseIterable, Identifiable {
     case matches = "Matches"
     case results = "Results"
+    /// Only there for those who have added a fantasy team.
+    case fantasy = "Fantasy"
     case settings = "Settings"
     var id: String { rawValue }
 }
@@ -38,7 +40,10 @@ final class Store: ObservableObject {
     // MARK: Published state
 
     @Published var page: Page = .matches {
-        didSet { loadTablesIfNeeded() }
+        didSet {
+            loadTablesIfNeeded()
+            fantasy.isPageChosen = page == .fantasy
+        }
     }
     /// The Settings page is open for adding teams and leagues.
     @Published var isAdding = false
@@ -154,6 +159,8 @@ final class Store: ObservableObject {
     let turnChanged = PassthroughSubject<Void, Never>()
     private var isPopoverOpen = false
 
+    private let fantasy = FantasyStore.shared
+
     private let minute: TimeInterval = 60
     private let hour: TimeInterval = 3600
 
@@ -186,6 +193,7 @@ final class Store: ObservableObject {
             for index in leagues.indices { leagues[index].notifies = true }
             saveLeagues()
         }
+        fantasy.alreadyAnnounces = { [weak self] home, away in self?.announcesGoals(between: home, and: away) ?? false }
     }
 
     // MARK: What the views show
@@ -468,6 +476,14 @@ final class Store: ObservableObject {
         match.involves(followedIDs) || leagues.contains { $0.slug == match.leagueSlug && $0.notifies }
     }
 
+    /// True if goals in the match that the two teams are playing now send notifications.
+    private func announcesGoals(between home: Team, and away: Team) -> Bool {
+        notifyGoals && matches.values.contains {
+            $0.home.team.id == home.id && $0.away.team.id == away.id && isAnnounced($0)
+                && abs($0.kickoff.timeIntervalSinceNow) < 6 * hour
+        }
+    }
+
     private func dropUnfollowed() {
         matches = matches.filter { isFollowed($0.value) }
     }
@@ -537,13 +553,18 @@ final class Store: ObservableObject {
     func refreshNow() {
         nextScheduleAt = .distantPast
         tableLoadedAt = [:]
+        fantasy.refreshNow()
         Task { await self.tick() }
     }
 
-    func popoverClosed() { isPopoverOpen = false }
+    func popoverClosed() {
+        isPopoverOpen = false
+        fantasy.isPopoverOpen = false
+    }
 
     func popoverOpened() {
         isPopoverOpen = true
+        fantasy.isPopoverOpen = true
         nextQuietPollAt = .distantPast
         if Date().timeIntervalSince(lastScheduleAt) > 30 * minute { nextScheduleAt = .distantPast }
         Task { await self.tick() }
@@ -554,11 +575,16 @@ final class Store: ObservableObject {
     private func tick() async {
         guard !isTicking else { return }
         isTicking = true
-        defer { isTicking = false }
+        defer {
+            isTicking = false
+            // Last, as it leaves out goals in matches that are announced here.
+            fantasy.refresh()
+        }
 
         guard !followsNothing else {
             if scheduleError != nil { scheduleError = nil }
             if scoreError != nil { scoreError = nil }
+            updateActivity()
             return
         }
         repeat {
@@ -835,7 +861,7 @@ final class Store: ObservableObject {
     private func updateActivity() {
         let now = Date()
         let current = matches.values.filter { needsPolling($0, now: now) && (isAnnounced($0) || teams.isEmpty) }
-        let busy = !current.isEmpty
+        let busy = !current.isEmpty || fantasy.isFollowingLive
         // Starts ten minutes before kick-off, so the crests are there for the first notification.
         for match in current {
             CrestStore.shared.load(match.home.team.logo)

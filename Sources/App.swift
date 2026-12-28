@@ -13,7 +13,22 @@ enum Main {
         let app = NSApplication.shared
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        app.mainMenu = editMenu
         app.run()
+    }
+
+    /// Never seen, as the app has no menus, but the shortcuts in text fields come from it.
+    private static var editMenu: NSMenu {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let menu = NSMenu(), item = NSMenuItem()
+        item.submenu = edit
+        menu.addItem(item)
+        return menu
     }
 }
 

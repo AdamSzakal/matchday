@@ -10,11 +10,14 @@ struct RootView: View {
     static let height: CGFloat = 480
 
     @ObservedObject var store: Store
+    @ObservedObject private var fantasy = FantasyStore.shared
+
+    init(store: Store) { self.store = store }
 
     var body: some View {
         VStack(spacing: 0) {
             Picker("Page", selection: $store.page) {
-                ForEach(Page.allCases) { page in
+                ForEach(Page.allCases.filter { $0 != .fantasy || fantasy.team != nil }) { page in
                     Text(page.rawValue).tag(page)
                 }
             }
@@ -53,6 +56,7 @@ struct RootView: View {
                     ResultsView(store: store)
                 }
             }
+        case .fantasy: FantasyView()
         case .settings: SettingsView(store: store)
         }
     }
@@ -120,15 +124,18 @@ struct VersionRow: View {
 
 struct FooterView: View {
     @ObservedObject var store: Store
+    @ObservedObject private var fantasy = FantasyStore.shared
+
+    init(store: Store) { self.store = store }
 
     var body: some View {
         HStack(spacing: 8) {
             Text(status)
                 .font(.caption)
-                .foregroundColor(store.errorMessage == nil ? .secondary : .orange)
+                .foregroundColor(errorMessage == nil ? .secondary : .orange)
                 .lineLimit(1)
             Spacer()
-            if store.isLoading {
+            if isFantasy ? fantasy.isLoading : store.isLoading {
                 // As large as the button it replaces.
                 ProgressView().controlSize(.small).frame(width: 16, height: 16)
             } else {
@@ -140,7 +147,7 @@ struct FooterView: View {
                 .buttonStyle(IconButtonStyle())
                 .help("Refresh")
                 .accessibilityLabel("Refresh")
-                .disabled(store.followsNothing)
+                .disabled(store.followsNothing && fantasy.team == nil)
             }
             Button("Quit") { NSApp.terminate(nil) }
                 .buttonStyle(.borderless)
@@ -150,9 +157,15 @@ struct FooterView: View {
         .frame(height: 32)
     }
 
+    private var isFantasy: Bool { store.page == .fantasy }
+
+    private var errorMessage: String? {
+        isFantasy && fantasy.hasFailed ? "Fantasy couldn't be loaded" : store.errorMessage
+    }
+
     private var status: String {
-        if let message = store.errorMessage { return message }
-        guard let date = store.lastUpdated else { return "" }
+        if let message = errorMessage { return message }
+        guard let date = isFantasy ? fantasy.lastUpdated : store.lastUpdated else { return "" }
         return "Updated \(date.formatted(date: .omitted, time: .shortened))"
     }
 }
@@ -535,6 +548,12 @@ struct CompactMatchRow: View {
 struct MatchRow: View {
     let match: Match
     let showsLeague: Bool
+    @ObservedObject private var fantasy = FantasyStore.shared
+
+    init(match: Match, showsLeague: Bool) {
+        self.match = match
+        self.showsLeague = showsLeague
+    }
 
     var body: some View {
         Button {
@@ -551,7 +570,7 @@ struct MatchRow: View {
                             .frame(width: 76, alignment: .trailing)
                     }
                 }
-                ForEach(goalLines, id: \.self) { line in
+                ForEach(goalLines + [fantasy.line(for: match)].compactMap { $0 }, id: \.self) { line in
                     Text(line)
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -848,6 +867,7 @@ struct SettingsView: View {
                 }
 
                 addCard
+                FantasySettings()
 
                 Card(title: "Menu bar shows") {
                     Picker("Menu bar shows", selection: $store.menuBarMode) {
@@ -884,6 +904,7 @@ struct SettingsView: View {
                         Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
                         Toggle("Goals and tries", isOn: $store.notifyGoals)
                         Toggle("Full time", isOn: $store.notifyFullTime)
+                        FantasyToggles()
                     }
                     .padding(Layout.inset)
                 }
