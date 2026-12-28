@@ -3,10 +3,11 @@ import Combine
 import Foundation
 
 enum Page: String, CaseIterable, Identifiable {
-    case matches = "Matches"
+    case matches = "Upcoming"
     case results = "Results"
     /// Only there for those who have added a fantasy team.
     case fantasy = "Fantasy"
+    /// Behind the gear at the bottom, not a tab like the others.
     case settings = "Settings"
     var id: String { rawValue }
 }
@@ -32,6 +33,7 @@ enum MatchFilter: Hashable {
 struct DayGroup: Identifiable {
     let day: Date
     let matches: [Match]
+    var races: [RaceSession] = []
     var id: Date { day }
 }
 
@@ -43,8 +45,10 @@ final class Store: ObservableObject {
         didSet {
             loadTablesIfNeeded()
             fantasy.isPageChosen = page == .fantasy
+            if page == .settings, oldValue != .settings { pageBeforeSettings = oldValue }
         }
     }
+    private var pageBeforeSettings: Page = .matches
     /// The Settings page is open for adding teams and leagues.
     @Published var isAdding = false
     @Published private(set) var teams: [Team]
@@ -70,11 +74,12 @@ final class Store: ObservableObject {
     @Published private var isBlocked = false
 
     /// False until the first attempt to load fixtures is over.
-    var hasLoaded: Bool { lastUpdated != nil || scheduleError != nil }
+    var hasLoaded: Bool { lastUpdated != nil || scheduleError != nil || racing.hasFailed }
     var errorMessage: String? {
         // First, as it means that goals go unnoticed.
-        isBlocked ? "Notifications are off in System Settings" : scoreError ?? scheduleError ?? loginError
+        isBlocked ? "Notifications are off in System Settings" : scoreError ?? scheduleError ?? racingError ?? loginError
     }
+    private var racingError: String? { racing.hasFailed ? "Some races couldn't be loaded" : nil }
 
     @Published var leagueSlug: String {
         didSet {
@@ -160,6 +165,7 @@ final class Store: ObservableObject {
     private var isPopoverOpen = false
 
     private let fantasy = FantasyStore.shared
+    private let racing = RacingStore.shared
 
     private let minute: TimeInterval = 60
     private let hour: TimeInterval = 3600
@@ -173,7 +179,7 @@ final class Store: ObservableObject {
             teams = saved
             isFirstLaunch = false
         } else {
-            teams = Team.defaults
+            teams = []
             isFirstLaunch = true
         }
         leagues = stored.data(forKey: Key.leagues)
@@ -194,6 +200,14 @@ final class Store: ObservableObject {
             saveLeagues()
         }
         fantasy.alreadyAnnounces = { [weak self] home, away in self?.announcesGoals(between: home, and: away) ?? false }
+        racing.notifies = { [weak self] slug, alert in
+            guard let self = self, self.leagues.contains(where: { $0.slug == slug && $0.notifies }) else { return false }
+            switch alert {
+            case .start: return self.notifyKickoff
+            case .result: return self.notifyFullTime
+            case nil: return true
+            }
+        }
     }
 
     // MARK: What the views show
@@ -221,6 +235,14 @@ final class Store: ObservableObject {
         switch filter {
         case .all: return list
         case .team(let id): return list.filter { $0.involves([id]) }
+        case .league(let slug): return list.filter { $0.leagueSlug == slug }
+        }
+    }
+
+    func filtered(_ list: [RaceSession]) -> [RaceSession] {
+        switch filter {
+        case .all: return list
+        case .team: return []
         case .league(let slug): return list.filter { $0.leagueSlug == slug }
         }
     }
@@ -309,18 +331,14 @@ final class Store: ObservableObject {
         if flippedGroups.remove(group) == nil { flippedGroups.insert(group) }
     }
 
-    /// Groups consecutive matches played on the same day, keeping their order.
-    func byDay(_ list: [Match]) -> [DayGroup] {
-        var groups: [DayGroup] = []
-        for match in list {
-            let day = Calendar.current.startOfDay(for: match.kickoff)
-            if let last = groups.last, last.day == day {
-                groups[groups.count - 1] = DayGroup(day: day, matches: last.matches + [match])
-            } else {
-                groups.append(DayGroup(day: day, matches: [match]))
-            }
-        }
-        return groups
+    /// Groups what is on the same day, keeping the order within it.
+    func byDay(_ matches: [Match], _ races: [RaceSession], latestFirst: Bool = false) -> [DayGroup] {
+        let calendar = Calendar.current
+        let matches = Dictionary(grouping: matches) { calendar.startOfDay(for: $0.kickoff) }
+        let races = Dictionary(grouping: races) { calendar.startOfDay(for: $0.day) }
+        return Set(matches.keys).union(races.keys)
+            .sorted { latestFirst ? $0 > $1 : $0 < $1 }
+            .map { DayGroup(day: $0, matches: matches[$0] ?? [], races: races[$0] ?? []) }
     }
 
     var filteredLeagueTeams: [Team] {
@@ -390,16 +408,20 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The next match, shown in place of the icon on matchdays.
+    /// The next match or race, shown in place of the icon on matchdays.
     var menuBarTitle: String {
         guard menuBarMode == .liveAndNext else { return "" }
-        let now = Date()
         let followed = followedIDs
-        let next = upcomingMatches.first { $0.phase == .upcoming && $0.timeConfirmed && $0.involves(followed) }
-        guard let match = next else { return "" }
-        let wait = match.kickoff.timeIntervalSince(now)
-        guard Calendar.current.isDateInToday(match.kickoff) || wait < 12 * hour else { return "" }
+        let match = upcomingMatches.first { $0.phase == .upcoming && $0.timeConfirmed && $0.involves(followed) }
+        if let race = racing.next, isSoon(race.start), race.start < match?.kickoff ?? .distantFuture {
+            return "\(race.leagueName) \(race.title.lowercased())  \(race.startTime)"
+        }
+        guard let match = match, isSoon(match.kickoff) else { return "" }
         return "\(match.home.team.abbreviation)–\(match.away.team.abbreviation)  \(match.kickoffTime)"
+    }
+
+    private func isSoon(_ date: Date) -> Bool {
+        Calendar.current.isDateInToday(date) || date.timeIntervalSinceNow < 12 * hour
     }
 
     /// Position of the match's best-placed team in the user's list.
@@ -447,6 +469,7 @@ final class Store: ObservableObject {
             leagues.removeAll { $0.slug == slug }
             if filter == .league(slug) { filter = .all }
             dropUnfollowed()
+            racing.drop(slug)
             saveLeagues()
             updateActivity()
         } else {
@@ -510,6 +533,11 @@ final class Store: ObservableObject {
         let slug = leagueSlug
         leagueTask?.cancel()
         leagueTeams = []
+        // A series has no teams to follow one by one.
+        guard sport != .motorsport else {
+            leagueState = .loaded
+            return
+        }
         leagueState = .loading
         leagueTask = Task {
             let found = try? await Feeds.teams(in: slug)
@@ -557,6 +585,16 @@ final class Store: ObservableObject {
         Task { await self.tick() }
     }
 
+    /// Opens Settings, or goes back to the page before it.
+    func toggleSettings() {
+        guard page == .settings else {
+            page = .settings
+            return
+        }
+        // The fantasy team may be gone.
+        page = pageBeforeSettings == .fantasy && fantasy.team == nil ? .matches : pageBeforeSettings
+    }
+
     func popoverClosed() {
         isPopoverOpen = false
         fantasy.isPopoverOpen = false
@@ -595,6 +633,7 @@ final class Store: ObservableObject {
             }
             await refreshScores(alsoChecking: alsoCheck)
         } while Date() >= nextScheduleAt
+        if await racing.refresh() { lastUpdated = Date() }
 
         if isPopoverOpen { loadTablesIfNeeded() }
         rememberUpcoming()
@@ -616,6 +655,8 @@ final class Store: ObservableObject {
         var requests = 0
         let ids = teams.map { $0.id }
         let slugs = leagues.map { $0.slug }
+        let series = slugs.filter { Racing.covers(leagueSlug: $0) }
+        async let failedSeries = racing.loadSchedules(series)
         await withTaskGroup(of: [Match]?.self) { group in
             for request in Feeds.schedules(forTeamIDs: ids, leagues: slugs) {
                 requests += 1
@@ -645,7 +686,8 @@ final class Store: ObservableObject {
         }
         matches = merged.filter { isFollowed($0.value) }
 
-        if failures < requests {
+        // The series that failed are tried again on their own.
+        if await failures + failedSeries < requests + series.count {
             lastUpdated = now
             lastScheduleAt = now
         }
@@ -861,7 +903,7 @@ final class Store: ObservableObject {
     private func updateActivity() {
         let now = Date()
         let current = matches.values.filter { needsPolling($0, now: now) && (isAnnounced($0) || teams.isEmpty) }
-        let busy = !current.isEmpty || fantasy.isFollowingLive
+        let busy = !current.isEmpty || fantasy.isFollowingLive || racing.isNearStart
         // Starts ten minutes before kick-off, so the crests are there for the first notification.
         for match in current {
             CrestStore.shared.load(match.home.team.logo)

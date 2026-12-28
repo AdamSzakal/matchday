@@ -114,7 +114,8 @@ enum ScoreBug {
         let outline = NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4)
         outline.addClip()
         NSColor(white: isDark ? 0.88 : 1, alpha: 1).setFill()
-        bounds.fill()
+        // Not under the rounded corners, where it would shine through the edges of the teams' blocks.
+        bounds.insetBy(dx: 4, dy: 0).fill()
         ink.withAlphaComponent(0.25).setFill()
         NSRect(x: middle, y: 0, width: 1, height: height).fill()
         draw(new.home, from: old.home, progress, outer: bounds.minX, inner: middle, direction: 1)

@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private var statusItem: NSStatusItem?
     private let scoreView = ScoreView()
-    /// What shows when there is no score: the next match, or the icon if the title is empty.
+    /// What shows when there is no score: the next match or race, or the icon if the title is empty.
     private var idle: (title: String, image: NSImage?) = ("", nil)
     private var cancellables = Set<AnyCancellable>()
 
@@ -79,10 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Notifier.onUpdateTapped = { [weak self] in self?.showPopover() }
         updateTitle()
 
-        // First launch: show the teams that are followed from the start.
+        // First launch: show the welcome.
         if store.isFirstLaunch {
-            store.page = .settings
-            store.isAdding = true
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 self?.showPopover()

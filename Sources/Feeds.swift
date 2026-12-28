@@ -14,6 +14,7 @@ enum Feeds {
     }
 
     /// The requests that together load all matches for the teams and leagues. Some teams are in two feeds.
+    /// Motorsport has no matches, see `Racing`.
     static func schedules(forTeamIDs ids: [String], leagues: [String]) -> [@Sendable () async throws -> [Match]] {
         var requests: [@Sendable () async throws -> [Match]] = []
         var others = ids
@@ -43,7 +44,8 @@ enum Feeds {
             }
         }
         for slug in leagues
-        where slug != SHL.leagueSlug && slug != WorldJuniors.leagueSlug && !WorldRugby.covers(leagueSlug: slug) {
+        where slug != SHL.leagueSlug && slug != WorldJuniors.leagueSlug && !WorldRugby.covers(leagueSlug: slug)
+            && !Racing.covers(leagueSlug: slug) {
             requests.append {
                 switch slug {
                 case Superettan.leagueSlug: return try await Superettan.leagueSchedule()
@@ -63,6 +65,7 @@ enum Feeds {
         case Superettan.leagueSlug: return try await Superettan.table()
         case _ where Superettan.covers(leagueSlug: slug): return nil
         case _ where WorldRugby.covers(leagueSlug: slug): return try await WorldRugby.table(slug: slug)
+        case _ where Racing.covers(leagueSlug: slug): return try await Racing.table(slug)
         default: return try await ESPN.table(league: slug)
         }
     }
@@ -84,6 +87,7 @@ enum Feeds {
     }
 
     static func sport(leagueSlug: String) -> Sport {
+        if Racing.covers(leagueSlug: leagueSlug) { return .motorsport }
         if [ESPN.nhlSlug, SHL.leagueSlug, WorldJuniors.leagueSlug].contains(leagueSlug) { return .hockey }
         let isRugby = ESPN.RugbyCode(leagueSlug: leagueSlug) != nil || WorldRugby.covers(leagueSlug: leagueSlug)
         return isRugby ? .rugby : .football

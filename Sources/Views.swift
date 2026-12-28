@@ -16,14 +16,9 @@ struct RootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Page", selection: $store.page) {
-                ForEach(Page.allCases.filter { $0 != .fantasy || fantasy.team != nil }) { page in
-                    Text(page.rawValue).tag(page)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(12)
+            header
+                .frame(height: 24)
+                .padding(12)
 
             Divider()
 
@@ -38,6 +33,28 @@ struct RootView: View {
         }
         .frame(width: RootView.width, height: RootView.height)
     }
+
+    @ViewBuilder
+    private var header: some View {
+        if store.page == .settings {
+            HStack {
+                Text(Page.settings.rawValue).font(.headline)
+                Spacer()
+                Button("Done") { store.toggleSettings() }
+            }
+        } else {
+            // All tabs are as wide as the widest, so there is only room for three.
+            Picker("Page", selection: $store.page) {
+                ForEach(tabs) { page in
+                    Text(page.rawValue).tag(page)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+    }
+
+    private var tabs: [Page] { fantasy.team == nil ? [.matches, .results] : [.matches, .results, .fantasy] }
 
     @ViewBuilder
     private var content: some View {
@@ -149,6 +166,14 @@ struct FooterView: View {
                 .accessibilityLabel("Refresh")
                 .disabled(store.followsNothing && fantasy.team == nil)
             }
+            Button {
+                store.toggleSettings()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(IconButtonStyle())
+            .help("Settings")
+            .accessibilityLabel("Settings")
             Button("Quit") { NSApp.terminate(nil) }
                 .buttonStyle(.borderless)
                 .font(.caption)
@@ -219,10 +244,13 @@ struct MatchFilterMenu: View {
 
 struct MatchesView: View {
     @ObservedObject var store: Store
+    @ObservedObject private var racing = RacingStore.shared
+
+    init(store: Store) { self.store = store }
 
     var body: some View {
         let live = store.filtered(store.liveMatches)
-        let days = store.byDay(store.filtered(store.upcomingMatches))
+        let days = store.byDay(store.filtered(store.upcomingMatches), store.filtered(racing.upcoming))
 
         if store.followsNothing {
             NoTeams(store: store)
@@ -244,9 +272,12 @@ struct MatchesView: View {
 
 struct ResultsView: View {
     @ObservedObject var store: Store
+    @ObservedObject private var racing = RacingStore.shared
+
+    init(store: Store) { self.store = store }
 
     var body: some View {
-        let days = store.byDay(store.filtered(store.finishedMatches))
+        let days = store.byDay(store.filtered(store.finishedMatches), store.filtered(racing.finished), latestFirst: true)
 
         if store.followsNothing {
             NoTeams(store: store)
@@ -263,17 +294,28 @@ struct ResultsView: View {
     }
 }
 
+/// What a new user sees first, and anyone who has removed everything.
 struct NoTeams: View {
     @ObservedObject var store: Store
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("You don't follow any teams or leagues").foregroundColor(.secondary)
-            Button("Choose") {
+            Image(systemName: "sportscourt")
+                .font(.system(size: 28))
+                .foregroundColor(.secondary)
+            VStack(spacing: 4) {
+                Text("Follow your teams").font(.headline)
+                Text("Their live scores show in the menu bar. You can also follow whole leagues and motorsport.")
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Choose teams") {
                 store.isAdding = true
                 store.page = .settings
             }
         }
+        .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -338,6 +380,8 @@ struct TableCard: View {
     let group: LeagueTable.Group
 
     var body: some View {
+        // Teams in motorsport have no crests.
+        let hasCrests = group.rows.contains { $0.team.logo != nil } || table == .placeholder
         Card(title: group.name.isEmpty ? league : "\(league), \(group.name)", detail: table.season) {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -356,7 +400,9 @@ struct TableCard: View {
                 .padding(.bottom, 2)
 
                 ForEach(group.rows, id: \.self) { row in
-                    TableRow(columns: table.columns, row: row, isFollowed: store.isFollowing(row.team))
+                    TableRow(
+                        columns: table.columns, row: row, isFollowed: store.isFollowing(row.team), hasCrest: hasCrests
+                    )
                 }
             }
             .padding(.bottom, 4)
@@ -368,14 +414,17 @@ struct TableRow: View {
     let columns: [LeagueTable.Column]
     let row: LeagueTable.Row
     let isFollowed: Bool
+    let hasCrest: Bool
 
     var body: some View {
         HStack(spacing: 0) {
             Text(String(row.position))
                 .foregroundColor(.secondary)
                 .frame(width: 22, alignment: .leading)
-            Crest(url: row.team.logo)
-                .padding(.trailing, 6)
+            if hasCrest {
+                Crest(url: row.team.logo)
+                    .padding(.trailing, 6)
+            }
             Text(row.team.shortName)
                 .frame(maxWidth: .infinity, alignment: .leading)
             ForEach(columns.indices, id: \.self) { index in
@@ -399,7 +448,7 @@ struct DayList: View {
 
     var body: some View {
         ForEach(days) { group in
-            MatchCard(store: store, title: title(for: group.day), matches: group.matches)
+            MatchCard(store: store, title: title(for: group.day), matches: group.matches, races: group.races)
         }
     }
 
@@ -412,18 +461,20 @@ struct DayList: View {
     }
 }
 
-/// Followed teams' matches in full, then the other matches of followed leagues on one line each.
+/// Followed teams' matches in full, then the other matches of followed leagues on one line each, then races.
 struct MatchCard: View {
     @ObservedObject var store: Store
     let title: String
     let matches: [Match]
+    var races: [RaceSession] = []
     var isLive = false
 
     var body: some View {
         let own = store.ownMatches(matches)
         // A league they all share is named once, at the top.
-        let league = own.first?.leagueName ?? ""
-        let isShared = own.allSatisfy { $0.leagueName == league }
+        let names = own.map { $0.leagueName } + races.map { $0.leagueName }
+        let league = names.first ?? ""
+        let isShared = names.allSatisfy { $0 == league }
         let groups = store.leagueMatches(matches)
 
         Card(title: title, detail: isShared ? league : "", tint: isLive ? .green : .primary) {
@@ -442,6 +493,10 @@ struct MatchCard: View {
                             id: "\(title)|\(group.league.slug)", isOpenByDefault: isLive
                         )
                     }
+                }
+                ForEach(races) { race in
+                    if !matches.isEmpty || race.id != races.first?.id { line }
+                    RaceRow(session: race, showsLeague: !isShared)
                 }
             }
         }
@@ -901,9 +956,9 @@ struct SettingsView: View {
 
                 Card(title: "Notify me about") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Kick-off and face-off", isOn: $store.notifyKickoff)
+                        Toggle("Kick-off, face-off and race start", isOn: $store.notifyKickoff)
                         Toggle("Goals and tries", isOn: $store.notifyGoals)
-                        Toggle("Full time", isOn: $store.notifyFullTime)
+                        Toggle("Full time and race results", isOn: $store.notifyFullTime)
                         FantasyToggles()
                     }
                     .padding(Layout.inset)
@@ -947,10 +1002,12 @@ struct SettingsView: View {
                     Divider()
                     WholeLeagueRow(store: store)
                         .padding(.vertical, 4)
-                    Divider().padding(.horizontal, Layout.inset)
-                    leagueList
-                        .padding(.vertical, 4)
-                        .onAppear { store.loadLeagueIfNeeded() }
+                    if store.sport != .motorsport {
+                        Divider().padding(.horizontal, Layout.inset)
+                        leagueList
+                            .padding(.vertical, 4)
+                            .onAppear { store.loadLeagueIfNeeded() }
+                    }
                 }
             }
         }
@@ -972,8 +1029,10 @@ struct SettingsView: View {
                     }
                 }
             }
-            TextField("Filter teams", text: $store.search)
-                .textFieldStyle(.roundedBorder)
+            if store.sport != .motorsport {
+                TextField("Filter teams", text: $store.search)
+                    .textFieldStyle(.roundedBorder)
+            }
         }
         .padding(Layout.inset)
     }
@@ -1058,7 +1117,7 @@ struct FollowedLeagueRow: View {
                 Image(systemName: league.notifies ? "bell.fill" : "bell.slash")
             }
             .buttonStyle(IconButtonStyle())
-            .help(league.notifies ? "Notifications are on for every match" : "Notifications are off")
+            .help(league.notifies ? "Notifications are on" : "Notifications are off")
             .accessibilityLabel("Notifications for \(league.name)")
             .accessibilityValue(league.notifies ? "On" : "Off")
             Button {
@@ -1081,6 +1140,7 @@ struct WholeLeagueRow: View {
 
     var body: some View {
         let following = store.isFollowing(league: store.leagueSlug)
+        let whole = store.sport == .motorsport ? "Whole series" : "Whole league"
         Button {
             store.toggleLeague(store.leagueSlug)
         } label: {
@@ -1088,7 +1148,7 @@ struct WholeLeagueRow: View {
                 Image(systemName: "list.bullet")
                     .foregroundColor(.secondary)
                     .frame(width: 18)
-                Text("Whole league")
+                Text(whole)
                 Spacer()
                 Image(systemName: following ? "checkmark.circle.fill" : "plus.circle")
                     .foregroundColor(following ? .green : .secondary)
@@ -1098,7 +1158,7 @@ struct WholeLeagueRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RowButtonStyle())
-        .accessibilityLabel(following ? "Stop following the whole league" : "Follow the whole league")
+        .accessibilityLabel(following ? "Stop following the \(whole.lowercased())" : "Follow the \(whole.lowercased())")
     }
 }
 

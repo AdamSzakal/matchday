@@ -8,18 +8,6 @@ struct Team: Codable, Hashable, Identifiable {
     var logo: URL?
     /// As hex, the main one first. Only ESPN has them.
     var colors: [String]? = nil
-
-    /// Followed from the first launch, until the user changes the list.
-    static let defaults = [
-        Team(
-            id: "364", name: "Liverpool", shortName: "Liverpool", abbreviation: "LIV",
-            logo: URL(string: "https://a.espncdn.com/i/teamlogos/soccer/500/364.png")
-        ),
-        Team(
-            id: "535", name: "Helsingborgs IF", shortName: "Helsingborgs IF", abbreviation: "HIF",
-            logo: URL(string: "https://information-20ca4.kxcdn.com/teamImages/HIF/lf89k8un-HIF_emblem.png")
-        )
-    ]
 }
 
 struct Side: Hashable {
@@ -39,6 +27,7 @@ enum Sport: String, CaseIterable, Identifiable {
     case football = "Football"
     case hockey = "Ice hockey"
     case rugby = "Rugby"
+    case motorsport = "Motorsport"
     var id: String { rawValue }
 }
 
@@ -265,6 +254,14 @@ struct LeagueGroup: Identifiable {
         ]),
         LeagueGroup(sport: .rugby, name: "Rugby league", leagues: [
             League(slug: "rugby-league/3", name: "NRL")
+        ]),
+        LeagueGroup(sport: .motorsport, name: "Motorsport", leagues: [
+            League(slug: ESPNRacing.f1Slug, name: "F1"),
+            League(slug: Racing.motoGPSlug, name: "MotoGP"),
+            League(slug: Racing.wecSlug, name: "WEC"),
+            League(slug: Racing.wrcSlug, name: "WRC"),
+            League(slug: ESPNRacing.indyCarSlug, name: "IndyCar"),
+            League(slug: ESPNRacing.nascarSlug, name: "NASCAR Cup")
         ])
     ]
 

@@ -4,7 +4,7 @@ import Foundation
 /// feed is undocumented, so every field that isn't essential is optional.
 enum ESPN {
     private static let base = "https://site.api.espn.com/apis/site/v2/sports/"
-    private static let tableBase = "https://site.api.espn.com/apis/v2/sports/"
+    static let tableBase = "https://site.api.espn.com/apis/v2/sports/"
 
     static let nhlSlug = "nhl"
     /// ESPN numbers teams per sport, so other sports' IDs would clash with football ones.
@@ -129,7 +129,7 @@ enum ESPN {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    private static func get<T: Decodable>(
+    static func get<T: Decodable>(
         _ path: String,
         _ query: [String: String],
         as type: T.Type,
@@ -146,7 +146,7 @@ enum ESPN {
 
     // MARK: Dates
 
-    private static let easternCalendar: Calendar = {
+    static let easternCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
         return calendar
@@ -282,7 +282,7 @@ struct EventDTO: Decodable {
         let name = LeagueGroup.leagueName(slug: slug) ?? (sport == .football ? nil : sport.rawValue)
         let statusText: String?
         switch sport {
-        case .football: statusText = status?.text
+        case .football, .motorsport: statusText = status?.text
         case .hockey: statusText = status?.hockeyText
         case .rugby: statusText = status?.rugbyText
         }
