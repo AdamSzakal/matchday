@@ -1,3 +1,5 @@
+<img width="2400" height="1900" alt="matchday-collage" src="https://github.com/user-attachments/assets/0125eb61-c45c-41d0-a571-a7f60dae24ac" />
+
 # Matchday
 
 A macOS menu bar app with fixtures, results and live scores for the football, ice hockey and rugby teams and leagues you follow.
