@@ -60,7 +60,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         popover.contentSize = NSSize(width: RootView.width, height: RootView.height)
-        popover.contentViewController = NSHostingController(rootView: RootView(store: store))
 
         store.objectWillChange
             .merge(with: CrestStore.shared.objectWillChange, store.turnChanged)
@@ -123,10 +122,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    func popoverDidClose(_ notification: Notification) { store.popoverClosed() }
+    func popoverDidClose(_ notification: Notification) {
+        // Open again already, if a click came while it faded out.
+        guard !popover.isShown else { return }
+        // SwiftUI would go on drawing the hidden views each time the store changes.
+        popover.contentViewController = nil
+        store.popoverClosed()
+    }
 
     private func showPopover() {
         guard let button = statusItem?.button, !popover.isShown else { return }
+        if popover.contentViewController == nil {
+            popover.contentViewController = NSHostingController(rootView: RootView(store: store))
+        }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()

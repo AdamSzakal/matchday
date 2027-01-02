@@ -402,10 +402,12 @@ final class Store: ObservableObject {
     /// Keeps the final score up for a while after the whistle.
     private var justFinished: Match? {
         let now = Date()
-        return finishedMatches.first { match in
-            guard let ended = finishedAt[match.id], isForMenuBar(match) else { return false }
-            return now.timeIntervalSince(ended) < 15 * minute
-        }
+        // Not from `finishedMatches`, as sorting a whole season takes long and the menu bar asks for this often.
+        return finishedAt
+            .filter { now.timeIntervalSince($0.value) < 15 * minute }
+            .compactMap { matches[$0.key] }
+            .filter { $0.phase == .finished && isForMenuBar($0) }
+            .max { ($0.kickoff, $0.id) < ($1.kickoff, $1.id) }
     }
 
     /// The next match or race, shown in place of the icon on matchdays.
